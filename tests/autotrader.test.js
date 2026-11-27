@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { setLeverageIfPossible, buildExitOrderParams, buildSlTpOrders, extractPositionForSymbol, parsePositionEntryPrice, parsePositionQty, getNextTrailingStopPrice, getScaledPositionQty } = require('../autotrader');
+const { setLeverageIfPossible, buildExitOrderParams, buildSlTpOrders, extractPositionForSymbol, parsePositionEntryPrice, parsePositionQty, getNextTrailingStopPrice, getScaledPositionQty, getTradingLockoutReason } = require('../autotrader');
 const { buildClosePositionOrder } = require('../closeAllTrades');
 
 test('returns true when leverage is already set and API reports unchanged', async () => {
@@ -97,6 +97,16 @@ test('waits for at least 100 points of profit before moving the trailing stop', 
   assert.equal(buyMove, 60500);
   assert.equal(shortNoMove, 60500);
   assert.equal(shortMove, 60350);
+});
+
+test('disables trading on weekends and holiday lockout dates', () => {
+  assert.equal(getTradingLockoutReason(new Date(2026, 11, 25)), 'Christmas Day');
+  assert.equal(getTradingLockoutReason(new Date(2027, 0, 1)), 'New Year’s Day');
+  assert.equal(getTradingLockoutReason(new Date(2026, 3, 3)), 'Good Friday');
+  assert.equal(getTradingLockoutReason(new Date(2026, 3, 5)), 'Easter Sunday');
+  assert.equal(getTradingLockoutReason(new Date(2026, 10, 28)), 'Saturday');
+  assert.equal(getTradingLockoutReason(new Date(2026, 10, 29)), 'Sunday');
+  assert.equal(getTradingLockoutReason(new Date(2026, 10, 27)), null);
 });
 
 test('keeps lot size constant regardless of successful trail activations and respects configured size', () => {

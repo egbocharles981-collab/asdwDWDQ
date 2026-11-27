@@ -22,7 +22,7 @@ let configuredQty = DEFAULT_QUANTITY;
 const LEVERAGE = 50;
 const TP_PERCENT = 0.03;
 const SL_PERCENT = 0.015;
-const TRAILING_TRIGGER_RATIO = 0.6;
+const TRAILING_TRIGGER_RATIO = 0.3;
 const TRAILING_STOP_POINTS_ACTIVE = 200;
 const TRAILING_STOP_POINTS_REMAINING = 100;
 const TRAILING_POINT_SIZE = 1;
@@ -84,6 +84,53 @@ let lastTradeTime = 0;
 let lastConfig = null;
 let isOpeningPosition = false; // Prevent concurrent position opens
 let successfulTrailActivations = 0;
+
+function getEasterSunday(year) {
+  const a = year % 19;
+  const b = Math.floor(year / 100);
+  const c = year % 100;
+  const d = Math.floor(b / 4);
+  const e = b % 4;
+  const f = Math.floor((b + 8) / 25);
+  const g = Math.floor((b - f + 1) / 3);
+  const h = (19 * a + b - d - g + 15) % 30;
+  const i = Math.floor(c / 4);
+  const k = c % 4;
+  const l = (32 + 2 * e + 2 * i - h - k) % 7;
+  const m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const month = Math.floor((h + l - 7 * m + 114) / 31);
+  const day = ((h + l - 7 * m + 114) % 31) + 1;
+  return new Date(year, month - 1, day);
+}
+
+function getTradingLockoutReason(date = new Date()) {
+  const month = date.getMonth() + 1;
+  const dateOfMonth = date.getDate();
+  if (month === 12 && dateOfMonth === 25) return 'Christmas Day';
+  if (month === 1 && dateOfMonth === 1) return 'New Year’s Day';
+
+  const easterSunday = getEasterSunday(date.getFullYear());
+  const goodFriday = new Date(easterSunday);
+  goodFriday.setDate(easterSunday.getDate() - 2);
+
+  if (
+    date.getFullYear() === easterSunday.getFullYear() &&
+    date.getMonth() === easterSunday.getMonth() &&
+    date.getDate() === easterSunday.getDate()
+  ) return 'Easter Sunday';
+
+  if (
+    date.getFullYear() === goodFriday.getFullYear() &&
+    date.getMonth() === goodFriday.getMonth() &&
+    date.getDate() === goodFriday.getDate()
+  ) return 'Good Friday';
+
+  const day = date.getDay();
+  if (day === 0) return 'Sunday';
+  if (day === 6) return 'Saturday';
+
+  return null;
+}
 
 function setTradingQty(newQty) {
   const parsedQty = Number(newQty);
@@ -801,6 +848,12 @@ async function monitorTrailingStop(side, entryPrice, tp, sl, remainingQty = 0) {
 
 async function tradingWatcher() {
   try {
+    const lockoutReason = getTradingLockoutReason();
+    if (lockoutReason) {
+      appendTradeLog(`⏸️ Trading disabled: ${lockoutReason}.`);
+      return;
+    }
+
     const candles = await getCandles();
     const signal = getSignal(candles);
 
@@ -894,4 +947,5 @@ module.exports = {
   placeTP_SL,
   getTrailingStopPrice,
   getNextTrailingStopPrice,
+  getTradingLockoutReason,
 };
