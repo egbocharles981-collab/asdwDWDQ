@@ -491,12 +491,74 @@ function countMovingAverageCrossovers(candles, fastPeriod = 5, slowPeriod = 10, 
   return crossovers;
 }
 
+function getChronologicalCandles(candles) {
+  if (!Array.isArray(candles) || candles.length < 2) return Array.isArray(candles) ? candles : [];
+  const hasTimes = candles.every((candle) => Number.isFinite(Number(candle?.time)));
+  return hasTimes
+    ? [...candles].sort((a, b) => Number(a.time) - Number(b.time))
+    : candles;
+}
+
+function findSwingPoints(candles, swingPeriod = 1) {
+  const ordered = getChronologicalCandles(candles);
+  const period = Number.isInteger(swingPeriod) && swingPeriod > 0 ? swingPeriod : 1;
+  const swingHighs = [];
+  const swingLows = [];
+
+  for (let i = period; i < ordered.length - period; i += 1) {
+    const currentHigh = ordered[i]?.high;
+    const currentLow = ordered[i]?.low;
+
+    let isSwingHigh = Number.isFinite(currentHigh);
+    let isSwingLow = Number.isFinite(currentLow);
+    for (let offset = 1; offset <= period; offset += 1) {
+      const previousHigh = ordered[i - offset]?.high;
+      const nextHigh = ordered[i + offset]?.high;
+      const previousLow = ordered[i - offset]?.low;
+      const nextLow = ordered[i + offset]?.low;
+
+      if (isSwingHigh && (!Number.isFinite(previousHigh) || !Number.isFinite(nextHigh)
+        || currentHigh <= previousHigh || currentHigh <= nextHigh)) {
+        isSwingHigh = false;
+      }
+      if (isSwingLow && (!Number.isFinite(previousLow) || !Number.isFinite(nextLow)
+        || currentLow >= previousLow || currentLow >= nextLow)) {
+        isSwingLow = false;
+      }
+    }
+
+    if (isSwingHigh) swingHighs.push({ index: i, price: currentHigh });
+    if (isSwingLow) swingLows.push({ index: i, price: currentLow });
+  }
+
+  return { swingHighs, swingLows };
+}
+
+function isRangingMarket(candles, swingPeriod = 1) {
+  const { swingHighs, swingLows } = findSwingPoints(candles, swingPeriod);
+  if (swingHighs.length < 2 || swingLows.length < 2) return false;
+
+  const presentHigh = swingHighs[swingHighs.length - 1].price;
+  const previousHigh = swingHighs[swingHighs.length - 2].price;
+  const presentLow = swingLows[swingLows.length - 1].price;
+  const previousLow = swingLows[swingLows.length - 2].price;
+
+  // A market is ranging when the present swing does not break either boundary.
+  return presentHigh <= previousHigh && presentLow >= previousLow;
+}
+
 function getSignal(candles) {
-  const closes = candles.map((c) => c.close);
+  const orderedCandles = getChronologicalCandles(candles);
+  if (isRangingMarket(orderedCandles)) {
+    console.log(chalk.gray("ℹ️ Skipping entry: ranging market detected (swing high and low did not break the previous swings)."));
+    return null;
+  }
+
+  const closes = orderedCandles.map((c) => c.close);
   const sma5 = SMA.calculate({ period: 5, values: closes });
   const sma10 = SMA.calculate({ period: 10, values: closes });
 
-  const crossovers = countMovingAverageCrossovers(candles, 5, 10, 10);
+  const crossovers = countMovingAverageCrossovers(orderedCandles, 5, 10, 10);
   if (crossovers > 1) {
     console.log(chalk.gray(`ℹ️ Skipping entry: ${crossovers} SMA crossovers detected in the last 10 candles.`));
     return null;
@@ -948,4 +1010,8 @@ module.exports = {
   getTrailingStopPrice,
   getNextTrailingStopPrice,
   getTradingLockoutReason,
+  getChronologicalCandles,
+  findSwingPoints,
+  isRangingMarket,
+  getSignal,
 };

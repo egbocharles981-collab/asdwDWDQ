@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { setLeverageIfPossible, buildExitOrderParams, buildSlTpOrders, extractPositionForSymbol, parsePositionEntryPrice, parsePositionQty, getNextTrailingStopPrice, getScaledPositionQty, getTradingLockoutReason } = require('../autotrader');
+const { setLeverageIfPossible, buildExitOrderParams, buildSlTpOrders, extractPositionForSymbol, parsePositionEntryPrice, parsePositionQty, getNextTrailingStopPrice, getScaledPositionQty, getTradingLockoutReason, isRangingMarket, getSignal } = require('../autotrader');
 const { buildClosePositionOrder } = require('../closeAllTrades');
 
 test('returns true when leverage is already set and API reports unchanged', async () => {
@@ -97,6 +97,34 @@ test('waits for at least 100 points of profit before moving the trailing stop', 
   assert.equal(buyMove, 60500);
   assert.equal(shortNoMove, 60500);
   assert.equal(shortMove, 60350);
+});
+
+test('blocks entries when neither the current swing high nor swing low breaks the previous swing', () => {
+  const rangingCandles = [
+    { time: 1, high: 100, low: 96, close: 98 },
+    { time: 2, high: 110, low: 95, close: 108 },
+    { time: 3, high: 105, low: 90, close: 92 },
+    { time: 4, high: 108, low: 94, close: 106 },
+    { time: 5, high: 104, low: 92, close: 102 },
+    { time: 6, high: 106, low: 94, close: 105 },
+    { time: 7, high: 102, low: 93, close: 101 },
+  ];
+
+  assert.equal(isRangingMarket(rangingCandles), true);
+  assert.equal(getSignal(rangingCandles), null);
+});
+
+test('allows trend classification when a swing breaks outside the previous swing', () => {
+  const trendingCandles = [
+    { time: 1, high: 100, low: 96, close: 98 },
+    { time: 2, high: 110, low: 95, close: 108 },
+    { time: 3, high: 105, low: 90, close: 92 },
+    { time: 4, high: 108, low: 94, close: 106 },
+    { time: 5, high: 112, low: 88, close: 110 },
+    { time: 6, high: 115, low: 91, close: 114 },
+  ];
+
+  assert.equal(isRangingMarket(trendingCandles), false);
 });
 
 test('disables trading on weekends and holiday lockout dates', () => {
