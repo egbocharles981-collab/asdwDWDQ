@@ -29,6 +29,15 @@ const TRAILING_POINT_SIZE = 1;
 const MIN_TRAILING_UPDATE_POINTS = 100;
 const INITIAL_TP_POINTS = 1000;
 const INITIAL_SL_POINTS = 500;
+const MARKET_WINDOW_HOURS = 5;
+const MARKET_HISTORY_DAYS = 90;
+const HIGH_RANGE_THRESHOLD_PERCENT = 6.1;
+const LOW_RANGE_THRESHOLD_PERCENT = 6.0;
+const ONE_HOUR_MS = 60 * 60 * 1000;
+const WAT_DAY_MS = 24 * ONE_HOUR_MS;
+const SIMILAR_MARKET_DAYS = 10;
+const WAT_OFFSET_MS = ONE_HOUR_MS;
+const MARKET_GATE_RETRY_MS = 15 * 60 * 1000;
 
 function getDistanceBasedLevels(side, entryPrice) {
   const tpDistance = INITIAL_TP_POINTS;
@@ -84,6 +93,9 @@ let lastTradeTime = 0;
 let lastConfig = null;
 let isOpeningPosition = false; // Prevent concurrent position opens
 let successfulTrailActivations = 0;
+let lastMarketGateWindowStart = null;
+let lastMarketGateAttemptAt = 0;
+let marketGateDecision = null;
 
 function getEasterSunday(year) {
   const a = year % 19;
@@ -463,6 +475,185 @@ async function getCandles(interval = currentInterval) {
   }));
 
   return candles;
+}
+
+function getWatWindowStart(timestamp) {
+  const dayStart = getWatDayStart(timestamp);
+  const hourOfDay = Math.floor((timestamp - dayStart) / ONE_HOUR_MS);
+  return dayStart + Math.floor(hourOfDay / MARKET_WINDOW_HOURS) * MARKET_WINDOW_HOURS * ONE_HOUR_MS;
+}
+
+function getWatDayStart(timestamp) {
+  const date = new Date(timestamp + WAT_OFFSET_MS);
+  return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()) - WAT_OFFSET_MS;
+}
+
+function getWindowEnd(windowStart) {
+  const dayStart = getWatDayStart(windowStart);
+  return Math.min(windowStart + MARKET_WINDOW_HOURS * ONE_HOUR_MS, dayStart + WAT_DAY_MS);
+}
+
+function getPriceRangePercent(candles, windowStart, windowEnd, now = Date.now()) {
+  if (now < windowEnd) return null;
+
+  const windowCandles = new Map();
+  for (const candle of candles) {
+    const time = Number(candle.time);
+    if (!Number.isFinite(time) || time < windowStart || time >= windowEnd || time + ONE_HOUR_MS > now) continue;
+    const hour = Math.floor((time - windowStart) / ONE_HOUR_MS);
+    windowCandles.set(hour, candle);
+  }
+  const expectedHours = (windowEnd - windowStart) / ONE_HOUR_MS;
+  if (windowCandles.size !== expectedHours) return null;
+
+  const observed = Array.from(windowCandles.values());
+  const high = Math.max(...observed.map((candle) => Number(candle.high)));
+  const low = Math.min(...observed.map((candle) => Number(candle.low)));
+  const averageClose = observed.reduce((sum, candle) => sum + Number(candle.close), 0) / observed.length;
+  if (![high, low, averageClose].every(Number.isFinite) || low <= 0 || averageClose <= 0) return null;
+
+  return ((high - low) / averageClose) * 100;
+}
+
+function getFiveHourRange(candles, windowStart, now = Date.now()) {
+  return getPriceRangePercent(candles, windowStart, getWindowEnd(windowStart), now);
+}
+
+function evaluateFiveHourMarket(candles, windowStart, now = Date.now()) {
+  const currentRangePercent = getFiveHourRange(candles, windowStart, now);
+  if (currentRangePercent === null) {
+    return { ready: false, reason: 'The completed WAT market window is not available.' };
+  }
+
+  const currentDayStart = getWatDayStart(windowStart);
+  const currentFirstWindowRange = getFiveHourRange(candles, currentDayStart, now);
+  if (currentFirstWindowRange === null) {
+    return { ready: false, reason: 'Today’s first five-hour WAT candle range is not available.' };
+  }
+
+  const historicalDays = [];
+  for (let dayOffset = 1; dayOffset <= MARKET_HISTORY_DAYS; dayOffset += 1) {
+    const historicalDayStart = currentDayStart - dayOffset * WAT_DAY_MS;
+    const firstWindowRange = getFiveHourRange(candles, historicalDayStart, now);
+    const fullDayRange = getPriceRangePercent(candles, historicalDayStart, historicalDayStart + WAT_DAY_MS, now);
+    if (firstWindowRange === null || fullDayRange === null) continue;
+    historicalDays.push({
+      dayStart: historicalDayStart,
+      firstWindowRange,
+      fullDayRange,
+    });
+  }
+
+  if (historicalDays.length !== MARKET_HISTORY_DAYS) {
+    return {
+      ready: false,
+      reason: `Only ${historicalDays.length} of the required ${MARKET_HISTORY_DAYS} complete historical days are available.`,
+    };
+  }
+
+  const similarDays = historicalDays
+    .sort((a, b) => Math.abs(a.firstWindowRange - currentFirstWindowRange) - Math.abs(b.firstWindowRange - currentFirstWindowRange))
+    .slice(0, SIMILAR_MARKET_DAYS);
+
+  let highRangeDays = 0;
+  let lowRangeDays = 0;
+  for (const similarDay of similarDays) {
+    const rangePercent = windowStart === currentDayStart
+      ? similarDay.fullDayRange
+      : getFiveHourRange(candles, similarDay.dayStart + (windowStart - currentDayStart), now);
+    if (rangePercent === null) {
+      return { ready: false, reason: 'A matching historical window is incomplete.' };
+    }
+    if (rangePercent > HIGH_RANGE_THRESHOLD_PERCENT) highRangeDays += 1;
+    if (rangePercent < LOW_RANGE_THRESHOLD_PERCENT) lowRangeDays += 1;
+  }
+
+  return {
+    ready: true,
+    currentRangePercent,
+    currentFirstWindowRange,
+    highRangeDays,
+    lowRangeDays,
+    comparableDays: similarDays.length,
+    similarDays,
+    allowTrading: highRangeDays > lowRangeDays,
+  };
+}
+
+async function getHourlyCandlesForRange(startTime, endTime) {
+  const candlesByTime = new Map();
+  let pageEnd = endTime;
+
+  while (pageEnd > startTime) {
+    const response = await axios.get(`${BYBIT_BASE_URL}/v5/market/kline`, {
+      params: {
+        category: 'linear',
+        symbol: currentSymbol,
+        interval: '60',
+        start: startTime,
+        end: pageEnd,
+        limit: 1000,
+      },
+      timeout: 15000,
+    });
+    if (response.data?.retCode !== 0) {
+      throw new Error(response.data?.retMsg || 'Bybit returned an error while fetching hourly market history.');
+    }
+
+    const rows = response.data.result?.list || [];
+    if (rows.length === 0) break;
+
+    let oldestTime = pageEnd;
+    for (const row of rows) {
+      const time = Number(row[0]);
+      if (time < startTime || time > endTime) continue;
+      candlesByTime.set(time, {
+        time,
+        open: Number(row[1]),
+        high: Number(row[2]),
+        low: Number(row[3]),
+        close: Number(row[4]),
+      });
+      oldestTime = Math.min(oldestTime, time);
+    }
+    if (oldestTime >= pageEnd) break;
+    pageEnd = oldestTime - 1;
+  }
+
+  return Array.from(candlesByTime.values());
+}
+
+async function refreshFiveHourMarketGate(now = Date.now()) {
+  const currentWindowStart = getWatWindowStart(now);
+  const completedWindowStart = currentWindowStart === getWatDayStart(currentWindowStart)
+    ? currentWindowStart - 4 * ONE_HOUR_MS
+    : currentWindowStart - MARKET_WINDOW_HOURS * ONE_HOUR_MS;
+  const shouldCheckWindow = lastMarketGateWindowStart !== completedWindowStart;
+  const retryReady = now - lastMarketGateAttemptAt >= MARKET_GATE_RETRY_MS;
+  if (shouldCheckWindow && retryReady) {
+    lastMarketGateAttemptAt = now;
+    const historyDayStart = getWatDayStart(completedWindowStart);
+    const historyStart = historyDayStart - MARKET_HISTORY_DAYS * WAT_DAY_MS;
+    const historyEnd = getWindowEnd(completedWindowStart);
+    try {
+      const candles = await getHourlyCandlesForRange(historyStart, historyEnd);
+      const result = evaluateFiveHourMarket(candles, completedWindowStart, now);
+      if (!result.ready) {
+        throw new Error(result.reason);
+      }
+      marketGateDecision = result.allowTrading;
+      lastMarketGateWindowStart = completedWindowStart;
+      const comparedOutcome = completedWindowStart === historyDayStart ? 'full-day' : 'matching-window';
+      appendTradeLog(
+        `📊 WAT market gate for next window: ${result.allowTrading ? 'OPEN' : 'LOCKED'} | Window=${result.currentRangePercent.toFixed(2)}% | First-five-hour range=${result.currentFirstWindowRange.toFixed(2)}% | nearest ${result.comparableDays} of ${MARKET_HISTORY_DAYS} first-five-hour profiles, ${comparedOutcome} >6.1%=${result.highRangeDays}, <6.0%=${result.lowRangeDays}`
+      );
+    } catch (error) {
+      console.error(chalk.red(`⚠️ Unable to refresh WAT five-hour market gate: ${error.message}`));
+      appendTradeLog(`⚠️ Market gate refresh failed; retaining previous decision (${marketGateDecision === null ? 'locked' : marketGateDecision ? 'open' : 'locked'}): ${error.message}`);
+    }
+  }
+
+  return { allowed: marketGateDecision === true };
 }
 
 function countMovingAverageCrossovers(candles, fastPeriod = 5, slowPeriod = 10, lookback = 7) {
@@ -916,6 +1107,11 @@ async function tradingWatcher() {
       return;
     }
 
+    const marketGate = await refreshFiveHourMarketGate();
+    if (!marketGate.allowed) {
+      return;
+    }
+
     const candles = await getCandles();
     const swingCandles = await getCandles("4h");
     const signal = getSignal(candles, swingCandles);
@@ -1012,6 +1208,9 @@ module.exports = {
   getTrailingStopPrice,
   getNextTrailingStopPrice,
   getTradingLockoutReason,
+  getWatWindowStart,
+  getFiveHourRange,
+  evaluateFiveHourMarket,
   getChronologicalCandles,
   findSwingPoints,
   isRangingMarket,

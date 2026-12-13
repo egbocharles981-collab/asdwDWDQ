@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { setLeverageIfPossible, buildExitOrderParams, buildSlTpOrders, extractPositionForSymbol, parsePositionEntryPrice, parsePositionQty, getNextTrailingStopPrice, getScaledPositionQty, getTradingLockoutReason, isRangingMarket, getSignal } = require('../autotrader');
+const { setLeverageIfPossible, buildExitOrderParams, buildSlTpOrders, extractPositionForSymbol, parsePositionEntryPrice, parsePositionQty, getNextTrailingStopPrice, getScaledPositionQty, getTradingLockoutReason, getWatWindowStart, getFiveHourRange, evaluateFiveHourMarket, isRangingMarket, getSignal } = require('../autotrader');
 const { buildClosePositionOrder } = require('../closeAllTrades');
 
 test('returns true when leverage is already set and API reports unchanged', async () => {
@@ -165,6 +165,112 @@ test('disables trading on weekends and holiday lockout dates', () => {
   assert.equal(getTradingLockoutReason(new Date(2026, 10, 28)), 'Saturday');
   assert.equal(getTradingLockoutReason(new Date(2026, 10, 29)), 'Sunday');
   assert.equal(getTradingLockoutReason(new Date(2026, 10, 27)), null);
+});
+
+function createMarketCandles(currentDayStart, highOutcomeDays = 6, lowOutcomeDays = 4, includeCurrentNextWindow = false) {
+  const candles = [];
+  const addCandle = (time, high, low = 100) => {
+    candles.push({ time, high, low, close: 100 });
+  };
+
+  for (let dayOffset = 1; dayOffset <= 90; dayOffset += 1) {
+    const dayStart = currentDayStart - dayOffset * 24 * 60 * 60 * 1000;
+    const firstRange = dayOffset <= 10 ? 4 + dayOffset / 100 : 8 + dayOffset / 100;
+    for (let hour = 0; hour < 24; hour += 1) {
+      let high = 100;
+      if (hour === 4) high = 100 + firstRange;
+      if (hour === 8) {
+        if (dayOffset <= highOutcomeDays) high = 106.2;
+        else if (dayOffset <= highOutcomeDays + lowOutcomeDays) high = 105.9;
+        else high = 106.05;
+      }
+      addCandle(dayStart + hour * 60 * 60 * 1000, high);
+    }
+  }
+
+  for (let hour = 0; hour < 5; hour += 1) {
+    addCandle(currentDayStart + hour * 60 * 60 * 1000, hour === 4 ? 104 : 100);
+  }
+  if (includeCurrentNextWindow) {
+    for (let hour = 5; hour < 10; hour += 1) {
+      addCandle(currentDayStart + hour * 60 * 60 * 1000, hour === 8 ? 104 : 100);
+    }
+  }
+
+  return candles;
+}
+
+test('anchors daily trading windows to WAT midnight', () => {
+  const firstWatMidnight = Date.UTC(2026, 11, 12, 23);
+  assert.equal(getWatWindowStart(firstWatMidnight + 2 * 60 * 60 * 1000), firstWatMidnight);
+  assert.equal(getWatWindowStart(firstWatMidnight + 5 * 60 * 60 * 1000), firstWatMidnight + 5 * 60 * 60 * 1000);
+  assert.equal(getWatWindowStart(firstWatMidnight + 20 * 60 * 60 * 1000), firstWatMidnight + 20 * 60 * 60 * 1000);
+  assert.equal(getWatWindowStart(firstWatMidnight + 24 * 60 * 60 * 1000), firstWatMidnight + 24 * 60 * 60 * 1000);
+});
+
+test('calculates WAT window high-low range and requires every hourly candle', () => {
+  const windowStart = Date.UTC(2026, 11, 12, 23);
+  const candles = Array.from({ length: 5 }, (_, hour) => ({
+    time: windowStart + hour * 60 * 60 * 1000,
+    high: 103,
+    low: 99,
+    close: 100,
+  }));
+
+  assert.equal(getFiveHourRange(candles, windowStart, windowStart + 5 * 60 * 60 * 1000), 4);
+  assert.equal(getFiveHourRange(candles, windowStart, windowStart + 4 * 60 * 60 * 1000), null);
+});
+
+test('uses the 10 closest first-five-hour profiles to predict from their full-day outcomes', () => {
+  const currentDayStart = Date.UTC(2026, 11, 12, 23);
+  const candles = createMarketCandles(currentDayStart);
+
+  const result = evaluateFiveHourMarket(candles, currentDayStart, currentDayStart + 5 * 60 * 60 * 1000);
+  assert.equal(result.ready, true);
+  assert.equal(result.currentFirstWindowRange, 4);
+  assert.equal(result.highRangeDays, 6);
+  assert.equal(result.lowRangeDays, 4);
+  assert.equal(result.comparableDays, 10);
+  assert.equal(result.allowTrading, true);
+});
+
+test('uses the same similar-day cohort for later windows', () => {
+  const currentDayStart = Date.UTC(2026, 11, 12, 23);
+  const candles = createMarketCandles(currentDayStart, 6, 4, true);
+
+  const result = evaluateFiveHourMarket(
+    candles,
+    currentDayStart + 5 * 60 * 60 * 1000,
+    currentDayStart + 10 * 60 * 60 * 1000
+  );
+  assert.equal(result.ready, true);
+  assert.equal(result.highRangeDays, 6);
+  assert.equal(result.lowRangeDays, 4);
+  assert.equal(result.allowTrading, true);
+});
+
+test('keeps the next window locked when the similar-day high and low counts tie', () => {
+  const currentDayStart = Date.UTC(2026, 11, 12, 23);
+  const candles = createMarketCandles(currentDayStart, 5, 5);
+
+  const result = evaluateFiveHourMarket(candles, currentDayStart, currentDayStart + 5 * 60 * 60 * 1000);
+  assert.equal(result.highRangeDays, 5);
+  assert.equal(result.lowRangeDays, 5);
+  assert.equal(result.allowTrading, false);
+});
+
+test('does not open the next window when 90 complete historical days are unavailable', () => {
+  const currentDayStart = Date.UTC(2026, 11, 12, 23);
+  const candles = Array.from({ length: 5 }, (_, hour) => ({
+    time: currentDayStart + hour * 60 * 60 * 1000,
+    high: hour === 4 ? 104 : 100,
+    low: 100,
+    close: 100,
+  }));
+
+  const result = evaluateFiveHourMarket(candles, currentDayStart, currentDayStart + 5 * 60 * 60 * 1000);
+  assert.equal(result.ready, false);
+  assert.match(result.reason, /0 of the required 90 complete historical days/);
 });
 
 test('keeps lot size constant regardless of successful trail activations and respects configured size', () => {
