@@ -117,6 +117,7 @@
       <option value="300000">5 Minutes</option>
       <option value="900000">15 Minutes</option>
       <option value="3600000" selected>1 Hour</option>
+      <option value="14400000">4 Hours</option>
 
     </select>
 
@@ -250,9 +251,10 @@ async function fetchCandle() {
     60000: '1m',
     300000: '5m',
     900000: '15m',
-    3600000: '1h' // ✅ Added 1-hour option
+    3600000: '1h',
+    14400000: '4h'
   };
-const interval = intervalMap[intervalMs] || '5m';
+const interval = intervalMap[intervalMs] || '1h';
 
   try {
     const base = getApiBaseUrl();
@@ -310,8 +312,8 @@ async function toggleTrading() {
   const button = document.querySelector('.control-panel button');
   const symbol = document.getElementById('pairSelect').value;
   const intervalMs = parseInt(document.getElementById('timeframeSelect').value);
-  const intervalMap = { 60000: '1m', 300000: '5m', 900000: '15m', 3600000: '1h' };
-  const interval = intervalMap[intervalMs] || '1m';
+  const intervalMap = { 60000: '1m', 300000: '5m', 900000: '15m', 3600000: '1h', 14400000: '4h' };
+  const interval = intervalMap[intervalMs] || '1h';
 
   try {
     const quantity = Number(document.getElementById('qtyInput').value);
@@ -454,8 +456,8 @@ document.addEventListener('DOMContentLoaded', async () => {
       try {
         const symbol = document.getElementById('pairSelect').value;
         const intervalMs = parseInt(document.getElementById('timeframeSelect').value);
-        const intervalMap = { 60000: '1m', 300000: '5m', 900000: '15m', 3600000: '1h' };
-        const interval = intervalMap[intervalMs] || '5m';
+        const intervalMap = { 60000: '1m', 300000: '5m', 900000: '15m', 3600000: '1h', 14400000: '4h' };
+        const interval = intervalMap[intervalMs] || '1h';
         const quantity = Number(document.getElementById('qtyInput').value);
         const startUrl = base ? `${base}/api/futures/start` : '/api/futures/start';
         await axios.post(startUrl, { symbol, interval, quantity: Number.isFinite(quantity) ? quantity : 0.005 });

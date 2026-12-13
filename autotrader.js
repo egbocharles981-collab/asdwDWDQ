@@ -430,8 +430,8 @@ function mapIntervalToBybit(interval) {
   return map[interval] || interval;
 }
 
-async function getCandles() {
-  const intervalValue = mapIntervalToBybit(currentInterval);
+async function getCandles(interval = currentInterval) {
+  const intervalValue = mapIntervalToBybit(interval);
   // public market data: retry transient network errors
   let data;
   for (let attempt = 1; attempt <= 3; attempt += 1) {
@@ -547,9 +547,9 @@ function isRangingMarket(candles, swingPeriod = 1) {
   return presentHigh <= previousHigh && presentLow >= previousLow;
 }
 
-function getSignal(candles) {
+function getSignal(candles, swingCandles = candles) {
   const orderedCandles = getChronologicalCandles(candles);
-  if (isRangingMarket(orderedCandles)) {
+  if (isRangingMarket(swingCandles)) {
     console.log(chalk.gray("ℹ️ Skipping entry: ranging market detected (swing high and low did not break the previous swings)."));
     return null;
   }
@@ -917,7 +917,8 @@ async function tradingWatcher() {
     }
 
     const candles = await getCandles();
-    const signal = getSignal(candles);
+    const swingCandles = await getCandles("4h");
+    const signal = getSignal(candles, swingCandles);
 
     const timeSinceLastTrade = (Date.now() - lastTradeTime) / 1000;
     if (timeSinceLastTrade < 1800) {
@@ -931,7 +932,8 @@ async function tradingWatcher() {
       console.log(chalk.magenta(`[Signal] ${signal} detected. Waiting ${CONFIRMATION_WAIT / 1000}s for confirmation...`));
       await sleep(CONFIRMATION_WAIT);
       const newCandles = await getCandles();
-      const confirmSignal = getSignal(newCandles);
+      const newSwingCandles = await getCandles("4h");
+      const confirmSignal = getSignal(newCandles, newSwingCandles);
 
       if (confirmSignal === signal) {
         appendTradeLog(`✅ [Confirmed] ${signal} still valid after ${CONFIRMATION_WAIT / 1000}s. Opening position...`);

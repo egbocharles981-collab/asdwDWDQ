@@ -127,6 +127,36 @@ test('allows trend classification when a swing breaks outside the previous swing
   assert.equal(isRangingMarket(trendingCandles), false);
 });
 
+test('uses separate swing candles to filter a one-hour signal', () => {
+  const hourlyCloses = [11, 10, 9, 8, 7, 6, 6, 6, 6, 6, 30];
+  const signalCandles = hourlyCloses.map((close, index) => ({
+    time: index + 1,
+    high: close + 1,
+    low: close - 1,
+    close,
+  }));
+  const rangingSwingCandles = [
+    { time: 1, high: 100, low: 96, close: 98 },
+    { time: 2, high: 110, low: 95, close: 108 },
+    { time: 3, high: 105, low: 90, close: 92 },
+    { time: 4, high: 108, low: 94, close: 106 },
+    { time: 5, high: 104, low: 92, close: 102 },
+    { time: 6, high: 106, low: 94, close: 105 },
+    { time: 7, high: 102, low: 93, close: 101 },
+  ];
+  const trendingSwingCandles = [
+    { time: 1, high: 100, low: 96, close: 98 },
+    { time: 2, high: 110, low: 95, close: 108 },
+    { time: 3, high: 105, low: 90, close: 92 },
+    { time: 4, high: 108, low: 94, close: 106 },
+    { time: 5, high: 112, low: 88, close: 110 },
+    { time: 6, high: 115, low: 91, close: 114 },
+  ];
+
+  assert.equal(getSignal(signalCandles, rangingSwingCandles), null);
+  assert.equal(getSignal(signalCandles, trendingSwingCandles), 'BUY');
+});
+
 test('disables trading on weekends and holiday lockout dates', () => {
   assert.equal(getTradingLockoutReason(new Date(2026, 11, 25)), 'Christmas Day');
   assert.equal(getTradingLockoutReason(new Date(2027, 0, 1)), 'New Year’s Day');
