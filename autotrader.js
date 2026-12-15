@@ -31,8 +31,8 @@ const INITIAL_TP_POINTS = 1000;
 const INITIAL_SL_POINTS = 500;
 const MARKET_WINDOW_HOURS = 5;
 const MARKET_HISTORY_DAYS = 90;
-const HIGH_RANGE_THRESHOLD_PERCENT = 6.1;
-const LOW_RANGE_THRESHOLD_PERCENT = 6.0;
+const HIGH_RANGE_THRESHOLD_PERCENT = 4.1;
+const LOW_RANGE_THRESHOLD_PERCENT = 4.0;
 const ONE_HOUR_MS = 60 * 60 * 1000;
 const WAT_DAY_MS = 24 * ONE_HOUR_MS;
 const SIMILAR_MARKET_DAYS = 10;
@@ -645,7 +645,7 @@ async function refreshFiveHourMarketGate(now = Date.now()) {
       lastMarketGateWindowStart = completedWindowStart;
       const comparedOutcome = completedWindowStart === historyDayStart ? 'full-day' : 'matching-window';
       appendTradeLog(
-        `📊 WAT market gate for next window: ${result.allowTrading ? 'OPEN' : 'LOCKED'} | Window=${result.currentRangePercent.toFixed(2)}% | First-five-hour range=${result.currentFirstWindowRange.toFixed(2)}% | nearest ${result.comparableDays} of ${MARKET_HISTORY_DAYS} first-five-hour profiles, ${comparedOutcome} >6.1%=${result.highRangeDays}, <6.0%=${result.lowRangeDays}`
+        `📊 WAT market gate for next window: ${result.allowTrading ? 'OPEN' : 'LOCKED'} | Window=${result.currentRangePercent.toFixed(2)}% | First-five-hour range=${result.currentFirstWindowRange.toFixed(2)}% | nearest ${result.comparableDays} of ${MARKET_HISTORY_DAYS} first-five-hour profiles, ${comparedOutcome} >${HIGH_RANGE_THRESHOLD_PERCENT}%=${result.highRangeDays}, <${LOW_RANGE_THRESHOLD_PERCENT}%=${result.lowRangeDays}`
       );
     } catch (error) {
       console.error(chalk.red(`⚠️ Unable to refresh WAT five-hour market gate: ${error.message}`));

@@ -175,25 +175,25 @@ function createMarketCandles(currentDayStart, highOutcomeDays = 6, lowOutcomeDay
 
   for (let dayOffset = 1; dayOffset <= 90; dayOffset += 1) {
     const dayStart = currentDayStart - dayOffset * 24 * 60 * 60 * 1000;
-    const firstRange = dayOffset <= 10 ? 4 + dayOffset / 100 : 8 + dayOffset / 100;
+    const firstRange = dayOffset <= 10 ? 3.5 + dayOffset / 100 : 7.5 + dayOffset / 100;
     for (let hour = 0; hour < 24; hour += 1) {
       let high = 100;
       if (hour === 4) high = 100 + firstRange;
       if (hour === 8) {
-        if (dayOffset <= highOutcomeDays) high = 106.2;
-        else if (dayOffset <= highOutcomeDays + lowOutcomeDays) high = 105.9;
-        else high = 106.05;
+        if (dayOffset <= highOutcomeDays) high = 104.2;
+        else if (dayOffset <= highOutcomeDays + lowOutcomeDays) high = 103.9;
+        else high = 104.05;
       }
       addCandle(dayStart + hour * 60 * 60 * 1000, high);
     }
   }
 
   for (let hour = 0; hour < 5; hour += 1) {
-    addCandle(currentDayStart + hour * 60 * 60 * 1000, hour === 4 ? 104 : 100);
+    addCandle(currentDayStart + hour * 60 * 60 * 1000, hour === 4 ? 103.5 : 100);
   }
   if (includeCurrentNextWindow) {
     for (let hour = 5; hour < 10; hour += 1) {
-      addCandle(currentDayStart + hour * 60 * 60 * 1000, hour === 8 ? 104 : 100);
+      addCandle(currentDayStart + hour * 60 * 60 * 1000, hour === 8 ? 103.5 : 100);
     }
   }
 
@@ -227,7 +227,7 @@ test('uses the 10 closest first-five-hour profiles to predict from their full-da
 
   const result = evaluateFiveHourMarket(candles, currentDayStart, currentDayStart + 5 * 60 * 60 * 1000);
   assert.equal(result.ready, true);
-  assert.equal(result.currentFirstWindowRange, 4);
+  assert.ok(Math.abs(result.currentFirstWindowRange - 3.5) < 1e-10);
   assert.equal(result.highRangeDays, 6);
   assert.equal(result.lowRangeDays, 4);
   assert.equal(result.comparableDays, 10);
