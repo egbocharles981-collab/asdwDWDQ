@@ -526,20 +526,27 @@ function evaluateFiveHourMarket(candles, windowStart, now = Date.now()) {
   }
 
   const currentDayStart = getWatDayStart(windowStart);
-  const currentFirstWindowRange = getFiveHourRange(candles, currentDayStart, now);
-  if (currentFirstWindowRange === null) {
-    return { ready: false, reason: 'Today’s first five-hour WAT candle range is not available.' };
+  const comparisonEnd = getWindowEnd(windowStart);
+  const currentCumulativeRange = getPriceRangePercent(candles, currentDayStart, comparisonEnd, now);
+  if (currentCumulativeRange === null) {
+    return { ready: false, reason: 'Today’s cumulative WAT market range is not available.' };
   }
 
+  const elapsedDayMs = comparisonEnd - currentDayStart;
   const historicalDays = [];
   for (let dayOffset = 1; dayOffset <= MARKET_HISTORY_DAYS; dayOffset += 1) {
     const historicalDayStart = currentDayStart - dayOffset * WAT_DAY_MS;
-    const firstWindowRange = getFiveHourRange(candles, historicalDayStart, now);
+    const cumulativeRange = getPriceRangePercent(
+      candles,
+      historicalDayStart,
+      historicalDayStart + elapsedDayMs,
+      now
+    );
     const fullDayRange = getPriceRangePercent(candles, historicalDayStart, historicalDayStart + WAT_DAY_MS, now);
-    if (firstWindowRange === null || fullDayRange === null) continue;
+    if (cumulativeRange === null || fullDayRange === null) continue;
     historicalDays.push({
       dayStart: historicalDayStart,
-      firstWindowRange,
+      cumulativeRange,
       fullDayRange,
     });
   }
@@ -552,7 +559,7 @@ function evaluateFiveHourMarket(candles, windowStart, now = Date.now()) {
   }
 
   const similarDays = historicalDays
-    .sort((a, b) => Math.abs(a.firstWindowRange - currentFirstWindowRange) - Math.abs(b.firstWindowRange - currentFirstWindowRange))
+    .sort((a, b) => Math.abs(a.cumulativeRange - currentCumulativeRange) - Math.abs(b.cumulativeRange - currentCumulativeRange))
     .slice(0, SIMILAR_MARKET_DAYS);
 
   let highRangeDays = 0;
@@ -571,7 +578,9 @@ function evaluateFiveHourMarket(candles, windowStart, now = Date.now()) {
   return {
     ready: true,
     currentRangePercent,
-    currentFirstWindowRange,
+    currentCumulativeRange,
+    comparisonHours: elapsedDayMs / ONE_HOUR_MS,
+    currentFirstWindowRange: currentCumulativeRange,
     highRangeDays,
     lowRangeDays,
     comparableDays: similarDays.length,
@@ -645,7 +654,7 @@ async function refreshFiveHourMarketGate(now = Date.now()) {
       lastMarketGateWindowStart = completedWindowStart;
       const comparedOutcome = completedWindowStart === historyDayStart ? 'full-day' : 'matching-window';
       appendTradeLog(
-        `📊 WAT market gate for next window: ${result.allowTrading ? 'OPEN' : 'LOCKED'} | Window=${result.currentRangePercent.toFixed(2)}% | First-five-hour range=${result.currentFirstWindowRange.toFixed(2)}% | nearest ${result.comparableDays} of ${MARKET_HISTORY_DAYS} first-five-hour profiles, ${comparedOutcome} >${HIGH_RANGE_THRESHOLD_PERCENT}%=${result.highRangeDays}, <${LOW_RANGE_THRESHOLD_PERCENT}%=${result.lowRangeDays}`
+        `📊 WAT market gate for next window: ${result.allowTrading ? 'OPEN' : 'LOCKED'} | Comparison=00:00-${String(result.comparisonHours).padStart(2, '0')}:00 WAT | Cumulative range=${result.currentCumulativeRange.toFixed(2)}% | nearest ${result.comparableDays} of ${MARKET_HISTORY_DAYS} cumulative-range profiles, ${comparedOutcome} >${HIGH_RANGE_THRESHOLD_PERCENT}%=${result.highRangeDays}, <${LOW_RANGE_THRESHOLD_PERCENT}%=${result.lowRangeDays}`
       );
     } catch (error) {
       console.error(chalk.red(`⚠️ Unable to refresh WAT five-hour market gate: ${error.message}`));

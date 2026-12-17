@@ -227,6 +227,7 @@ test('uses the 10 closest first-five-hour profiles to predict from their full-da
 
   const result = evaluateFiveHourMarket(candles, currentDayStart, currentDayStart + 5 * 60 * 60 * 1000);
   assert.equal(result.ready, true);
+  assert.ok(Math.abs(result.currentCumulativeRange - 3.5) < 1e-10);
   assert.ok(Math.abs(result.currentFirstWindowRange - 3.5) < 1e-10);
   assert.equal(result.highRangeDays, 6);
   assert.equal(result.lowRangeDays, 4);
@@ -237,6 +238,8 @@ test('uses the 10 closest first-five-hour profiles to predict from their full-da
 test('uses the same similar-day cohort for later windows', () => {
   const currentDayStart = Date.UTC(2026, 11, 12, 23);
   const candles = createMarketCandles(currentDayStart, 6, 4, true);
+  const currentSecondWindowCandle = candles.find((candle) => candle.time === currentDayStart + 8 * 60 * 60 * 1000);
+  currentSecondWindowCandle.high = 105;
 
   const result = evaluateFiveHourMarket(
     candles,
@@ -244,9 +247,48 @@ test('uses the same similar-day cohort for later windows', () => {
     currentDayStart + 10 * 60 * 60 * 1000
   );
   assert.equal(result.ready, true);
+  assert.ok(Math.abs(result.currentCumulativeRange - 5) < 1e-10);
   assert.equal(result.highRangeDays, 6);
   assert.equal(result.lowRangeDays, 4);
   assert.equal(result.allowTrading, true);
+});
+
+test('compares cumulative WAT ranges at each checkpoint through the end of the day', () => {
+  const currentDayStart = Date.UTC(2026, 11, 12, 23);
+  const candles = createMarketCandles(currentDayStart, 6, 4, true);
+  const highsByHour = { 8: 105, 13: 106, 18: 107, 22: 108 };
+  candles.find((candle) => candle.time === currentDayStart + 8 * 60 * 60 * 1000).high = highsByHour[8];
+
+  for (let hour = 10; hour < 24; hour += 1) {
+    candles.push({
+      time: currentDayStart + hour * 60 * 60 * 1000,
+      high: highsByHour[hour] || 100,
+      low: 100,
+      close: 100,
+    });
+  }
+
+  const checkpoints = [
+    { startHour: 0, endHour: 5, expectedRange: 3.5 },
+    { startHour: 5, endHour: 10, expectedRange: 5 },
+    { startHour: 10, endHour: 15, expectedRange: 6 },
+    { startHour: 15, endHour: 20, expectedRange: 7 },
+    { startHour: 20, endHour: 24, expectedRange: 8 },
+  ];
+
+  for (const checkpoint of checkpoints) {
+    const result = evaluateFiveHourMarket(
+      candles,
+      currentDayStart + checkpoint.startHour * 60 * 60 * 1000,
+      currentDayStart + checkpoint.endHour * 60 * 60 * 1000
+    );
+    assert.equal(result.ready, true);
+    assert.equal(result.comparisonHours, checkpoint.endHour);
+    assert.ok(
+      Math.abs(result.currentCumulativeRange - checkpoint.expectedRange) < 1e-10,
+      `00:00-${checkpoint.endHour}:00 expected ${checkpoint.expectedRange}, got ${result.currentCumulativeRange}`
+    );
+  }
 });
 
 test('keeps the next window locked when the similar-day high and low counts tie', () => {
