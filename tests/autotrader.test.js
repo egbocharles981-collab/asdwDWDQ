@@ -175,14 +175,14 @@ function createMarketCandles(currentDayStart, highOutcomeDays = 6, lowOutcomeDay
 
   for (let dayOffset = 1; dayOffset <= 90; dayOffset += 1) {
     const dayStart = currentDayStart - dayOffset * 24 * 60 * 60 * 1000;
-    const firstRange = dayOffset <= 10 ? 3.5 + dayOffset / 100 : 7.5 + dayOffset / 100;
+    const firstRange = dayOffset <= 10 ? 3.4 + dayOffset / 200 : 7.5 + dayOffset / 100;
     for (let hour = 0; hour < 24; hour += 1) {
       let high = 100;
       if (hour === 4) high = 100 + firstRange;
       if (hour === 8) {
-        if (dayOffset <= highOutcomeDays) high = 104.2;
-        else if (dayOffset <= highOutcomeDays + lowOutcomeDays) high = 103.9;
-        else high = 104.05;
+        if (dayOffset <= highOutcomeDays) high = 103.8;
+        else if (dayOffset <= highOutcomeDays + lowOutcomeDays) high = 103.4;
+        else high = 103.55;
       }
       addCandle(dayStart + hour * 60 * 60 * 1000, high);
     }
