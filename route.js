@@ -127,6 +127,34 @@ router.get('/futures/status', async (req, res) => {
   }
 });
 
+router.post('/futures/gate/recheck', async (req, res) => {
+  try {
+    const symbol = typeof req.body?.symbol === 'string' ? req.body.symbol.trim().toUpperCase() : '';
+    if (!/^[A-Z0-9]+$/.test(symbol)) {
+      return res.status(400).json({ success: false, message: 'A valid trading symbol is required.' });
+    }
+
+    let recheckMarketGate;
+    if (typeof futuresController?.recheckMarketGateNow === 'function') {
+      recheckMarketGate = futuresController.recheckMarketGateNow;
+    } else if (typeof futuresController?.default?.recheckMarketGateNow === 'function') {
+      recheckMarketGate = futuresController.default.recheckMarketGateNow;
+    } else {
+      throw new Error('Market-gate recheck is unavailable on futuresController');
+    }
+
+    const result = await recheckMarketGate.call(futuresController, symbol);
+    res.json({ success: true, ...result });
+  } catch (error) {
+    console.error('❌ Failed to recheck market gate:', error && error.stack ? error.stack : error.message || error);
+    res.status(500).json({
+      success: false,
+      message: 'Failed to recheck the market gate.',
+      error: error.message || String(error),
+    });
+  }
+});
+
 // ✅ 6️⃣ Close all open positions and outstanding orders
 router.post('/close-all', async (req, res) => {
   try {

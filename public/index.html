@@ -124,6 +124,11 @@
     <p>Status: <strong id="status">Stopped</strong></p>
     <button onclick="toggleTrading()">Start Auto Trading</button>
 
+    <h3>Market Gate</h3>
+    <p style="color:#8b949e;font-size:12px;">Recalculate today’s cumulative range from 00:00 WAT through now using the latest hourly candles.</p>
+    <button id="recheckMarketGateBtn" style="background:#1f6feb;">Recheck Gate Now</button>
+    <div id="marketGateResult" role="status" aria-live="polite" style="margin:0 0 15px;color:#c9d1d9;"></div>
+
     <h3>Trade Log</h3>
     <div class="log" id="tradeLog"></div>
     
@@ -421,6 +426,47 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     });
   }
+});
+
+document.addEventListener('DOMContentLoaded', () => {
+  const recheckButton = document.getElementById('recheckMarketGateBtn');
+  const resultEl = document.getElementById('marketGateResult');
+  if (!recheckButton || !resultEl) return;
+
+  recheckButton.addEventListener('click', async () => {
+    recheckButton.disabled = true;
+    recheckButton.textContent = 'Rechecking...';
+    resultEl.textContent = 'Fetching current and 90-day hourly market data...';
+
+    try {
+      const base = getApiBaseUrl();
+      const url = base ? `${base}/api/futures/gate/recheck` : '/api/futures/gate/recheck';
+      const response = await axios.post(url, {
+        symbol: document.getElementById('pairSelect').value,
+      });
+      const result = response.data;
+      const checkTime = new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'Africa/Lagos',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      }).format(new Date(result.asOf));
+      const middleCount = result.comparableDays - result.highRangeDays - result.lowRangeDays;
+      const appliedText = result.appliedToRunningBot
+        ? ' This result was applied to the running bot.'
+        : ' Calculation only; it was not applied to a running bot.';
+
+      resultEl.textContent = `Gate ${result.allowTrading ? 'OPEN' : 'LOCKED'} for ${result.symbol} at ${checkTime} WAT. 00:00–${checkTime} cumulative range: ${result.currentCumulativeRange.toFixed(2)}%. Similar historical ranges: ${result.highRangeDays} above threshold, ${result.lowRangeDays} below, ${middleCount} between.${appliedText}`;
+      resultEl.style.color = result.allowTrading ? '#3fb950' : '#f85149';
+    } catch (error) {
+      const message = error.response?.data?.error || error.response?.data?.message || error.message || 'Unknown error';
+      resultEl.textContent = `Gate recheck failed: ${message}`;
+      resultEl.style.color = '#f85149';
+    } finally {
+      recheckButton.disabled = false;
+      recheckButton.textContent = 'Recheck Gate Now';
+    }
+  });
 });
 
 // Persist selected pair, qty and timeframe

@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { setLeverageIfPossible, buildExitOrderParams, buildSlTpOrders, extractPositionForSymbol, parsePositionEntryPrice, parsePositionQty, getNextTrailingStopPrice, getScaledPositionQty, getTradingLockoutReason, getWatWindowStart, getFiveHourRange, evaluateFiveHourMarket, isRangingMarket, getSignal } = require('../autotrader');
+const { setLeverageIfPossible, buildExitOrderParams, buildSlTpOrders, extractPositionForSymbol, parsePositionEntryPrice, parsePositionQty, getNextTrailingStopPrice, getScaledPositionQty, getTradingLockoutReason, getWatWindowStart, getFiveHourRange, evaluateFiveHourMarket, evaluateMarketGateAtTime, isRangingMarket, getSignal } = require('../autotrader');
 const { buildClosePositionOrder } = require('../closeAllTrades');
 
 test('returns true when leverage is already set and API reports unchanged', async () => {
@@ -246,6 +246,31 @@ test('counts thresholds using cumulative ranges from midnight through the checkp
   assert.equal(result.lowRangeDays, 4);
   assert.equal(result.comparableDays, 10);
   assert.equal(result.allowTrading, true);
+});
+
+test('rechecks cumulative market ranges through the current partial hour', () => {
+  const currentDayStart = Date.UTC(2026, 11, 12, 23);
+  const now = currentDayStart + 5.5 * 60 * 60 * 1000;
+  const candles = createMarketCandles(currentDayStart, 6, 4, true);
+
+  const result = evaluateMarketGateAtTime(candles, now);
+  assert.equal(result.ready, true);
+  assert.equal(result.comparisonHours, 5.5);
+  assert.ok(Math.abs(result.currentCumulativeRange - 3) < 1e-10);
+  assert.equal(result.highRangeDays, 6);
+  assert.equal(result.lowRangeDays, 4);
+  assert.equal(result.allowTrading, true);
+  assert.equal(result.asOf, new Date(now).toISOString());
+});
+
+test('does not report a current-time recheck when the active-hour candle is missing', () => {
+  const currentDayStart = Date.UTC(2026, 11, 12, 23);
+  const now = currentDayStart + 5.5 * 60 * 60 * 1000;
+  const candles = createMarketCandles(currentDayStart, 6, 4, true)
+    .filter((candle) => candle.time !== currentDayStart + 5 * 60 * 60 * 1000);
+
+  const result = evaluateMarketGateAtTime(candles, now);
+  assert.equal(result.ready, false);
 });
 
 test('does not count a historical range exactly at the 2.9% cutoff', () => {

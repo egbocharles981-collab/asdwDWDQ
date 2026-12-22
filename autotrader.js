@@ -493,18 +493,20 @@ function getWindowEnd(windowStart) {
   return Math.min(windowStart + MARKET_WINDOW_HOURS * ONE_HOUR_MS, dayStart + WAT_DAY_MS);
 }
 
-function getPriceRangePercent(candles, windowStart, windowEnd, now = Date.now()) {
+function getPriceRangePercent(candles, windowStart, windowEnd, now = Date.now(), includeCurrentCandle = false) {
   if (now < windowEnd) return null;
 
   const windowCandles = new Map();
   for (const candle of candles) {
     const time = Number(candle.time);
-    if (!Number.isFinite(time) || time < windowStart || time >= windowEnd || time + ONE_HOUR_MS > now) continue;
+    if (!Number.isFinite(time) || time < windowStart || time >= windowEnd
+      || (!includeCurrentCandle && time + ONE_HOUR_MS > now)) continue;
     const hour = Math.floor((time - windowStart) / ONE_HOUR_MS);
     windowCandles.set(hour, candle);
   }
   const expectedHours = (windowEnd - windowStart) / ONE_HOUR_MS;
-  if (windowCandles.size !== expectedHours) return null;
+  const requiredCandles = includeCurrentCandle ? Math.ceil(expectedHours) : expectedHours;
+  if (windowCandles.size !== requiredCandles) return null;
 
   const observed = Array.from(windowCandles.values());
   const high = Math.max(...observed.map((candle) => Number(candle.high)));
@@ -519,17 +521,16 @@ function getFiveHourRange(candles, windowStart, now = Date.now()) {
   return getPriceRangePercent(candles, windowStart, getWindowEnd(windowStart), now);
 }
 
-function evaluateFiveHourMarket(candles, windowStart, now = Date.now()) {
-  const currentRangePercent = getFiveHourRange(candles, windowStart, now);
-  if (currentRangePercent === null) {
-    return { ready: false, reason: 'The completed WAT market window is not available.' };
-  }
-
-  const currentDayStart = getWatDayStart(windowStart);
-  const comparisonEnd = getWindowEnd(windowStart);
-  const currentCumulativeRange = getPriceRangePercent(candles, currentDayStart, comparisonEnd, now);
+function evaluateCumulativeMarketGate(candles, currentDayStart, comparisonEnd, now, includeCurrentCandle = false) {
+  const currentCumulativeRange = getPriceRangePercent(
+    candles,
+    currentDayStart,
+    comparisonEnd,
+    now,
+    includeCurrentCandle
+  );
   if (currentCumulativeRange === null) {
-    return { ready: false, reason: 'Today’s cumulative WAT market range is not available.' };
+    return { ready: false, reason: 'The cumulative WAT market range is not available for this time.' };
   }
 
   const elapsedDayMs = comparisonEnd - currentDayStart;
@@ -540,7 +541,8 @@ function evaluateFiveHourMarket(candles, windowStart, now = Date.now()) {
       candles,
       historicalDayStart,
       historicalDayStart + elapsedDayMs,
-      now
+      now,
+      includeCurrentCandle
     );
     if (cumulativeRange === null) continue;
     historicalDays.push({
@@ -570,10 +572,8 @@ function evaluateFiveHourMarket(candles, windowStart, now = Date.now()) {
 
   return {
     ready: true,
-    currentRangePercent,
     currentCumulativeRange,
     comparisonHours: elapsedDayMs / ONE_HOUR_MS,
-    currentFirstWindowRange: currentCumulativeRange,
     highRangeDays,
     lowRangeDays,
     comparableDays: similarDays.length,
@@ -582,7 +582,42 @@ function evaluateFiveHourMarket(candles, windowStart, now = Date.now()) {
   };
 }
 
-async function getHourlyCandlesForRange(startTime, endTime) {
+function evaluateFiveHourMarket(candles, windowStart, now = Date.now()) {
+  const currentRangePercent = getFiveHourRange(candles, windowStart, now);
+  if (currentRangePercent === null) {
+    return { ready: false, reason: 'The completed WAT market window is not available.' };
+  }
+
+  const currentDayStart = getWatDayStart(windowStart);
+  const result = evaluateCumulativeMarketGate(
+    candles,
+    currentDayStart,
+    getWindowEnd(windowStart),
+    now
+  );
+  if (!result.ready) return result;
+
+  return {
+    ...result,
+    currentRangePercent,
+    currentFirstWindowRange: result.currentCumulativeRange,
+  };
+}
+
+function evaluateMarketGateAtTime(candles, now = Date.now()) {
+  const currentDayStart = getWatDayStart(now);
+  const result = evaluateCumulativeMarketGate(candles, currentDayStart, now, now, true);
+  if (!result.ready) return result;
+
+  return {
+    ...result,
+    currentRangePercent: result.currentCumulativeRange,
+    currentFirstWindowRange: result.currentCumulativeRange,
+    asOf: new Date(now).toISOString(),
+  };
+}
+
+async function getHourlyCandlesForRange(startTime, endTime, symbol = currentSymbol) {
   const candlesByTime = new Map();
   let pageEnd = endTime;
 
@@ -590,7 +625,7 @@ async function getHourlyCandlesForRange(startTime, endTime) {
     const response = await axios.get(`${BYBIT_BASE_URL}/v5/market/kline`, {
       params: {
         category: 'linear',
-        symbol: currentSymbol,
+        symbol,
         interval: '60',
         start: startTime,
         end: pageEnd,
@@ -623,6 +658,39 @@ async function getHourlyCandlesForRange(startTime, endTime) {
   }
 
   return Array.from(candlesByTime.values());
+}
+
+async function recheckMarketGateNow(symbol = currentSymbol, now = Date.now()) {
+  if (!/^[A-Z0-9]+$/.test(symbol)) {
+    throw new Error('Invalid trading symbol for market-gate recheck.');
+  }
+
+  const currentDayStart = getWatDayStart(now);
+  const historyStart = currentDayStart - MARKET_HISTORY_DAYS * WAT_DAY_MS;
+  const candles = await getHourlyCandlesForRange(historyStart, now, symbol);
+  const result = evaluateMarketGateAtTime(candles, now);
+  if (!result.ready) {
+    throw new Error(result.reason);
+  }
+
+  const appliedToRunningBot = Boolean(watcherInterval && symbol === currentSymbol);
+  if (appliedToRunningBot) {
+    const currentWindowStart = getWatWindowStart(now);
+    lastMarketGateWindowStart = currentWindowStart === currentDayStart
+      ? currentWindowStart - 4 * ONE_HOUR_MS
+      : currentWindowStart - MARKET_WINDOW_HOURS * ONE_HOUR_MS;
+    marketGateDecision = result.allowTrading;
+  }
+
+  appendTradeLog(
+    `📊 Manual WAT market gate recheck: ${result.allowTrading ? 'OPEN' : 'LOCKED'} | Symbol=${symbol} | Comparison=00:00-${new Date(now + WAT_OFFSET_MS).toISOString().slice(11, 16)} WAT | Cumulative range=${result.currentCumulativeRange.toFixed(2)}% | nearest ${result.comparableDays} historical ranges: >${HIGH_RANGE_THRESHOLD_PERCENT}%=${result.highRangeDays}, <${LOW_RANGE_THRESHOLD_PERCENT}%=${result.lowRangeDays}${appliedToRunningBot ? ' | Applied to running bot' : ' | Calculation only'}`
+  );
+
+  return {
+    symbol,
+    ...result,
+    appliedToRunningBot,
+  };
 }
 
 async function refreshFiveHourMarketGate(now = Date.now()) {
@@ -1212,6 +1280,8 @@ module.exports = {
   getWatWindowStart,
   getFiveHourRange,
   evaluateFiveHourMarket,
+  evaluateMarketGateAtTime,
+  recheckMarketGateNow,
   getChronologicalCandles,
   findSwingPoints,
   isRangingMarket,
