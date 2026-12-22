@@ -176,16 +176,16 @@ function createMarketCandles(currentDayStart, highOutcomeDays = 6, lowOutcomeDay
   for (let dayOffset = 1; dayOffset <= 90; dayOffset += 1) {
     const dayStart = currentDayStart - dayOffset * 24 * 60 * 60 * 1000;
     const firstRange = dayOffset <= highOutcomeDays
-      ? 3.1
+      ? 3.0
       : dayOffset <= highOutcomeDays + lowOutcomeDays
-        ? 2.8
+        ? 2.9
         : 7.5 + dayOffset / 100;
     for (let hour = 0; hour < 24; hour += 1) {
       let high = 100;
       if (hour === 4) high = 100 + firstRange;
       if (hour === 8) {
-        if (dayOffset <= highOutcomeDays) high = 103.1;
-        else if (dayOffset <= highOutcomeDays + lowOutcomeDays) high = 102.8;
+        if (dayOffset <= highOutcomeDays) high = 103.0;
+        else if (dayOffset <= highOutcomeDays + lowOutcomeDays) high = 102.9;
         else high = 102.95;
       }
       addCandle(dayStart + hour * 60 * 60 * 1000, high);
@@ -193,7 +193,7 @@ function createMarketCandles(currentDayStart, highOutcomeDays = 6, lowOutcomeDay
   }
 
   for (let hour = 0; hour < 5; hour += 1) {
-    addCandle(currentDayStart + hour * 60 * 60 * 1000, hour === 4 ? 102.95 : 100);
+    addCandle(currentDayStart + hour * 60 * 60 * 1000, hour === 4 ? 103 : 100);
   }
   if (includeCurrentNextWindow) {
     for (let hour = 5; hour < 10; hour += 1) {
@@ -231,8 +231,8 @@ test('counts thresholds using cumulative ranges from midnight through the checkp
 
   const result = evaluateFiveHourMarket(candles, currentDayStart, currentDayStart + 5 * 60 * 60 * 1000);
   assert.equal(result.ready, true);
-  assert.ok(Math.abs(result.currentCumulativeRange - 2.95) < 1e-10);
-  assert.ok(Math.abs(result.currentFirstWindowRange - 2.95) < 1e-10);
+  assert.ok(Math.abs(result.currentCumulativeRange - 3) < 1e-10);
+  assert.ok(Math.abs(result.currentFirstWindowRange - 3) < 1e-10);
   assert.equal(result.highRangeDays, 6);
   assert.equal(result.lowRangeDays, 4);
   assert.equal(result.comparableDays, 10);
@@ -273,7 +273,7 @@ test('compares cumulative WAT ranges at each checkpoint through the end of the d
   }
 
   const checkpoints = [
-    { startHour: 0, endHour: 5, expectedRange: 2.95 },
+    { startHour: 0, endHour: 5, expectedRange: 3 },
     { startHour: 5, endHour: 10, expectedRange: 5 },
     { startHour: 10, endHour: 15, expectedRange: 6 },
     { startHour: 15, endHour: 20, expectedRange: 7 },
