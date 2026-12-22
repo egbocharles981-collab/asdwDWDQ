@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { setLeverageIfPossible, buildExitOrderParams, buildSlTpOrders, extractPositionForSymbol, parsePositionEntryPrice, parsePositionQty, getNextTrailingStopPrice, getScaledPositionQty, getTradingLockoutReason, getWatWindowStart, getFiveHourRange, evaluateFiveHourMarket, evaluateMarketGateAtTime, isRangingMarket, getSignal } = require('../autotrader');
+const { setLeverageIfPossible, buildExitOrderParams, buildSlTpOrders, extractPositionForSymbol, parsePositionEntryPrice, parsePositionQty, getNextTrailingStopPrice, getScaledPositionQty, getTradingLockoutReason, summarizeReadinessChecks, getWatWindowStart, getFiveHourRange, evaluateFiveHourMarket, evaluateMarketGateAtTime, isRangingMarket, getSignal, getSignalAnalysis } = require('../autotrader');
 const { buildClosePositionOrder } = require('../closeAllTrades');
 
 test('returns true when leverage is already set and API reports unchanged', async () => {
@@ -155,6 +155,42 @@ test('uses separate swing candles to filter a one-hour signal', () => {
 
   assert.equal(getSignal(signalCandles, rangingSwingCandles), null);
   assert.equal(getSignal(signalCandles, trendingSwingCandles), 'BUY');
+
+  const analysis = getSignalAnalysis(signalCandles, trendingSwingCandles);
+  assert.equal(analysis.signal, 'BUY');
+  assert.ok(analysis.spread > 0);
+  assert.ok(analysis.spreadPercent > 0);
+});
+
+test('reports SMA separation while waiting for a fresh crossover', () => {
+  const risingCandles = Array.from({ length: 20 }, (_, index) => {
+    const close = index + 10;
+    return { time: index + 1, high: close + 1, low: close - 1, close };
+  });
+  const trendingSwingCandles = [
+    { time: 1, high: 100, low: 96, close: 98 },
+    { time: 2, high: 110, low: 95, close: 108 },
+    { time: 3, high: 105, low: 90, close: 92 },
+    { time: 4, high: 108, low: 94, close: 106 },
+    { time: 5, high: 112, low: 88, close: 110 },
+    { time: 6, high: 115, low: 91, close: 114 },
+  ];
+  const analysis = getSignalAnalysis(risingCandles, trendingSwingCandles);
+
+  assert.equal(analysis.signal, null);
+  assert.equal(analysis.reason, 'Waiting for a fresh 5/10 SMA crossover.');
+  assert.ok(analysis.spread > 0);
+});
+
+test('scores readiness as the rounded percentage of passed entry checks', () => {
+  const checks = [true, true, false, false, true, true, false]
+    .map((passed) => ({ passed }));
+
+  assert.deepEqual(summarizeReadinessChecks(checks), {
+    checksPassed: 4,
+    checksTotal: 7,
+    score: 57,
+  });
 });
 
 test('disables trading on weekends and holiday lockout dates', () => {

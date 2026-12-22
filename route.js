@@ -155,6 +155,35 @@ router.post('/futures/gate/recheck', async (req, res) => {
   }
 });
 
+router.post('/futures/readiness', async (req, res) => {
+  try {
+    const symbol = typeof req.body?.symbol === 'string' ? req.body.symbol.trim().toUpperCase() : '';
+    const interval = typeof req.body?.interval === 'string' ? req.body.interval.trim() : '';
+    if (!/^[A-Z0-9]+$/.test(symbol) || !interval) {
+      return res.status(400).json({ success: false, message: 'A valid symbol and timeframe are required.' });
+    }
+
+    let getTradeReadiness;
+    if (typeof futuresController?.getTradeReadiness === 'function') {
+      getTradeReadiness = futuresController.getTradeReadiness;
+    } else if (typeof futuresController?.default?.getTradeReadiness === 'function') {
+      getTradeReadiness = futuresController.default.getTradeReadiness;
+    } else {
+      throw new Error('Trade-readiness check is unavailable on futuresController');
+    }
+
+    const result = await getTradeReadiness.call(futuresController, symbol, interval);
+    res.json({ success: true, ...result });
+  } catch (error) {
+    console.error('❌ Failed to check trade readiness:', error && error.stack ? error.stack : error.message || error);
+    res.status(500).json({
+      success: false,
+      message: 'Failed to check trade readiness.',
+      error: error.message || String(error),
+    });
+  }
+});
+
 // ✅ 6️⃣ Close all open positions and outstanding orders
 router.post('/close-all', async (req, res) => {
   try {

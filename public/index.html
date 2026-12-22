@@ -129,6 +129,11 @@
     <button id="recheckMarketGateBtn" style="background:#1f6feb;">Recheck Gate Now</button>
     <div id="marketGateResult" role="status" aria-live="polite" style="margin:0 0 15px;color:#c9d1d9;"></div>
 
+    <h3>Trade Readiness</h3>
+    <p style="color:#8b949e;font-size:12px;">The 1–100 score is the percentage of seven entry checks currently passed, not a probability. SMA distance is informational, not a prediction or ETA.</p>
+    <button id="tradeReadinessBtn" style="background:#1f6feb;">Check Trade Readiness</button>
+    <div id="tradeReadinessResult" role="status" aria-live="polite" style="margin:0 0 15px;color:#c9d1d9;"></div>
+
     <h3>Trade Log</h3>
     <div class="log" id="tradeLog"></div>
     
@@ -465,6 +470,65 @@ document.addEventListener('DOMContentLoaded', () => {
     } finally {
       recheckButton.disabled = false;
       recheckButton.textContent = 'Recheck Gate Now';
+    }
+  });
+});
+
+document.addEventListener('DOMContentLoaded', () => {
+  const readinessButton = document.getElementById('tradeReadinessBtn');
+  const resultEl = document.getElementById('tradeReadinessResult');
+  if (!readinessButton || !resultEl) return;
+
+  readinessButton.addEventListener('click', async () => {
+    readinessButton.disabled = true;
+    readinessButton.textContent = 'Checking...';
+    resultEl.textContent = 'Checking the market gate and current SMA signal...';
+
+    try {
+      const intervalByMilliseconds = {
+        '60000': '1m',
+        '300000': '5m',
+        '900000': '15m',
+        '3600000': '1h',
+        '14400000': '4h',
+      };
+      const intervalValue = document.getElementById('timeframeSelect').value;
+      const interval = intervalByMilliseconds[intervalValue];
+      if (!interval) throw new Error('Select a supported timeframe.');
+
+      const base = getApiBaseUrl();
+      const url = base ? `${base}/api/futures/readiness` : '/api/futures/readiness';
+      const response = await axios.post(url, {
+        symbol: document.getElementById('pairSelect').value,
+        interval,
+      });
+      const result = response.data;
+      const checkTime = new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'Africa/Lagos',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      }).format(new Date(result.asOf));
+      const gapText = result.smaGap === null
+        ? 'SMA gap unavailable'
+        : `SMA5–SMA10 gap: ${result.smaGap.toFixed(2)}${result.smaGapPercent === null ? '' : ` (${result.smaGapPercent.toFixed(4)}% of SMA10)`}, SMA5 ${result.sma5AboveSma10 ? 'above' : 'below'} SMA10`;
+      const blockersText = result.blockers.length
+        ? ` Blockers: ${result.blockers.join(' ')}`
+        : '';
+      const sideText = result.signal
+        ? `${result.signal} signal`
+        : result.directionalBias
+          ? `${result.directionalBias} bias (not a valid entry signal)`
+          : 'no directional bias';
+      resultEl.textContent = `${result.score}/100 (${result.checksPassed}/${result.checksTotal} entry checks passed; not a probability). Side: ${sideText}. ${result.canBeginConfirmation ? 'READY TO CONFIRM' : 'NOT READY'} for ${result.symbol} (${result.interval}) as of ${checkTime} WAT. Gate: ${result.marketGateOpen ? 'OPEN' : 'LOCKED'}. Signal: ${result.signal || 'none'}. ${gapText}. ${result.summary}${blockersText}`;
+      resultEl.style.color = result.canBeginConfirmation ? '#3fb950' : '#c9d1d9';
+    } catch (error) {
+      const message = error.response?.data?.error || error.response?.data?.message || error.message || 'Unknown error';
+      resultEl.textContent = `Readiness check failed: ${message}`;
+      resultEl.style.color = '#f85149';
+    } finally {
+      readinessButton.disabled = false;
+      readinessButton.textContent = 'Check Trade Readiness';
     }
   });
 });

@@ -442,14 +442,14 @@ function mapIntervalToBybit(interval) {
   return map[interval] || interval;
 }
 
-async function getCandles(interval = currentInterval) {
+async function getCandles(interval = currentInterval, symbol = currentSymbol) {
   const intervalValue = mapIntervalToBybit(interval);
   // public market data: retry transient network errors
   let data;
   for (let attempt = 1; attempt <= 3; attempt += 1) {
     try {
       const resp = await axios.get(`${BYBIT_BASE_URL}/v5/market/kline`, {
-        params: { symbol: currentSymbol, interval: intervalValue, limit: 100 },
+        params: { symbol, interval: intervalValue, limit: 100 },
         timeout: 15000,
       });
       data = resp.data;
@@ -693,6 +693,110 @@ async function recheckMarketGateNow(symbol = currentSymbol, now = Date.now()) {
   };
 }
 
+async function getTradeReadiness(symbol = currentSymbol, interval = currentInterval, now = Date.now()) {
+  if (!/^[A-Z0-9]+$/.test(symbol)) {
+    throw new Error('Invalid trading symbol for readiness check.');
+  }
+  if (!Object.prototype.hasOwnProperty.call(INTERVAL_MS, interval)) {
+    throw new Error('Invalid trading interval for readiness check.');
+  }
+  if (watcherInterval && (symbol !== currentSymbol || interval !== currentInterval)) {
+    throw new Error('Readiness checks must use the running bot’s symbol and timeframe.');
+  }
+
+  const checkingRunningBot = Boolean(watcherInterval);
+  const lockoutReason = getTradingLockoutReason(new Date(now));
+  const [candles, swingCandles] = await Promise.all([
+    getCandles(interval, symbol),
+    getCandles('4h', symbol),
+  ]);
+  const signalAnalysis = getSignalAnalysis(candles, swingCandles);
+
+  let marketGate;
+  if (checkingRunningBot) {
+    marketGate = await refreshFiveHourMarketGate(now);
+  } else {
+    const currentWindowStart = getWatWindowStart(now);
+    const completedWindowStart = currentWindowStart === getWatDayStart(currentWindowStart)
+      ? currentWindowStart - 4 * ONE_HOUR_MS
+      : currentWindowStart - MARKET_WINDOW_HOURS * ONE_HOUR_MS;
+    const historyDayStart = getWatDayStart(completedWindowStart);
+    const gateCandles = await getHourlyCandlesForRange(
+      historyDayStart - MARKET_HISTORY_DAYS * WAT_DAY_MS,
+      getWindowEnd(completedWindowStart),
+      symbol
+    );
+    const gateResult = evaluateFiveHourMarket(gateCandles, completedWindowStart, now);
+    if (!gateResult.ready) {
+      throw new Error(gateResult.reason);
+    }
+    marketGate = { allowed: gateResult.allowTrading };
+  }
+
+  const checkingCurrentBotState = symbol === currentSymbol;
+  const secondsSinceLastTrade = checkingCurrentBotState && lastTradeTime > 0
+    ? Math.max(0, (now - lastTradeTime) / 1000)
+    : Number.POSITIVE_INFINITY;
+  const cooldownRemainingSeconds = Math.max(0, 1800 - secondsSinceLastTrade);
+  const activePosition = checkingCurrentBotState ? currentPosition : null;
+  const openingPosition = checkingCurrentBotState && isOpeningPosition;
+  const sameSidePositionConflict = Boolean(signalAnalysis.signal && signalAnalysis.signal === activePosition);
+  const readinessScore = summarizeReadinessChecks([
+    { passed: checkingRunningBot },
+    { passed: !lockoutReason },
+    { passed: marketGate.allowed },
+    { passed: Boolean(signalAnalysis.signal) },
+    { passed: cooldownRemainingSeconds === 0 },
+    { passed: !sameSidePositionConflict },
+    { passed: !openingPosition },
+  ]);
+  const blockers = [];
+
+  if (!checkingRunningBot) blockers.push('The bot is stopped; this is a calculation-only check.');
+  if (lockoutReason) blockers.push(`Trading is disabled: ${lockoutReason}.`);
+  if (!marketGate.allowed) blockers.push('The market gate is locked.');
+  if (!signalAnalysis.signal) blockers.push(signalAnalysis.reason);
+  if (sameSidePositionConflict) {
+    blockers.push(`A ${activePosition} position is already active.`);
+  }
+  if (cooldownRemainingSeconds > 0) {
+    blockers.push(`Trade cooldown: ${Math.ceil(cooldownRemainingSeconds / 60)} minute(s) remain.`);
+  }
+  if (openingPosition) blockers.push('A position is currently opening.');
+
+  const canBeginConfirmation = blockers.length === 0;
+  const summary = canBeginConfirmation
+    ? `${signalAnalysis.signal} signal is present. The bot must confirm it remains valid for ${CONFIRMATION_WAIT / 1000} seconds before attempting entry.`
+    : 'The bot is not ready to begin entry confirmation.';
+
+  return {
+    symbol,
+    interval,
+    asOf: new Date(now).toISOString(),
+    marketGateOpen: marketGate.allowed,
+    lockoutReason,
+    signal: signalAnalysis.signal,
+    directionalBias: signalAnalysis.spread > 0 ? 'BUY' : signalAnalysis.spread < 0 ? 'SELL' : null,
+    signalReason: signalAnalysis.reason,
+    crossoversInLookback: signalAnalysis.crossovers,
+    rangingMarket: signalAnalysis.ranging,
+    sma5: signalAnalysis.last5 ?? null,
+    sma10: signalAnalysis.last10 ?? null,
+    smaGap: Number.isFinite(signalAnalysis.spread) ? Math.abs(signalAnalysis.spread) : null,
+    smaGapPercent: Number.isFinite(signalAnalysis.spreadPercent) ? Math.abs(signalAnalysis.spreadPercent) : null,
+    sma5AboveSma10: Number.isFinite(signalAnalysis.spread) ? signalAnalysis.spread > 0 : null,
+    activePosition,
+    cooldownRemainingSeconds,
+    openingPosition,
+    checkingRunningBot,
+    canBeginConfirmation,
+    ...readinessScore,
+    confirmationSeconds: CONFIRMATION_WAIT / 1000,
+    blockers,
+    summary,
+  };
+}
+
 async function refreshFiveHourMarketGate(now = Date.now()) {
   const currentWindowStart = getWatWindowStart(now);
   const completedWindowStart = currentWindowStart === getWatDayStart(currentWindowStart)
@@ -808,30 +912,47 @@ function isRangingMarket(candles, swingPeriod = 1) {
 }
 
 function getSignal(candles, swingCandles = candles) {
-  const orderedCandles = getChronologicalCandles(candles);
-  if (isRangingMarket(swingCandles)) {
+  const analysis = getSignalAnalysis(candles, swingCandles);
+  if (!analysis.signal && analysis.ranging) {
     console.log(chalk.gray("ℹ️ Skipping entry: ranging market detected (swing high and low did not break the previous swings)."));
-    return null;
+  } else if (!analysis.signal && analysis.crossovers > 1) {
+    console.log(chalk.gray(`ℹ️ Skipping entry: ${analysis.crossovers} SMA crossovers detected in the last 10 candles.`));
   }
+  return analysis.signal;
+}
 
+function getSignalAnalysis(candles, swingCandles = candles) {
+  const orderedCandles = getChronologicalCandles(candles);
   const closes = orderedCandles.map((c) => c.close);
   const sma5 = SMA.calculate({ period: 5, values: closes });
   const sma10 = SMA.calculate({ period: 10, values: closes });
-
   const crossovers = countMovingAverageCrossovers(orderedCandles, 5, 10, 10);
-  if (crossovers > 1) {
-    console.log(chalk.gray(`ℹ️ Skipping entry: ${crossovers} SMA crossovers detected in the last 10 candles.`));
-    return null;
+  const ranging = isRangingMarket(swingCandles);
+  if (sma5.length < 2 || sma10.length < 2) {
+    return { signal: null, reason: 'Not enough candles to compare the 5-period and 10-period SMAs.', ranging, crossovers };
   }
 
   const prev5 = sma5[sma5.length - 2];
   const prev10 = sma10[sma10.length - 2];
   const last5 = sma5[sma5.length - 1];
   const last10 = sma10[sma10.length - 1];
+  const spread = last5 - last10;
+  const spreadPercent = last10 !== 0 ? (spread / last10) * 100 : null;
 
-  if (prev5 < prev10 && last5 > last10) return "BUY";
-  if (prev5 > prev10 && last5 < last10) return "SELL";
-  return null;
+  if (ranging) {
+    return { signal: null, reason: 'The 4-hour swing filter detects a ranging market.', ranging, crossovers, last5, last10, spread, spreadPercent };
+  }
+  if (crossovers > 1) {
+    return { signal: null, reason: `There were ${crossovers} SMA crossovers in the last 10 candles; the bot skips choppy signals.`, ranging, crossovers, last5, last10, spread, spreadPercent };
+  }
+
+  if (prev5 < prev10 && last5 > last10) {
+    return { signal: 'BUY', reason: 'A fresh bullish SMA crossover is present.', ranging, crossovers, last5, last10, spread, spreadPercent };
+  }
+  if (prev5 > prev10 && last5 < last10) {
+    return { signal: 'SELL', reason: 'A fresh bearish SMA crossover is present.', ranging, crossovers, last5, last10, spread, spreadPercent };
+  }
+  return { signal: null, reason: 'Waiting for a fresh 5/10 SMA crossover.', ranging, crossovers, last5, last10, spread, spreadPercent };
 }
 
 function sleep(ms) {
@@ -871,6 +992,16 @@ async function cancelAllOrders() {
   } catch (e) {
     console.error("⚠️ Failed to cancel open orders:", e.message);
   }
+}
+
+function summarizeReadinessChecks(checks) {
+  const checksPassed = checks.filter((check) => check.passed).length;
+  const checksTotal = checks.length;
+  return {
+    checksPassed,
+    checksTotal,
+    score: checksTotal > 0 ? Math.round((checksPassed / checksTotal) * 100) : 0,
+  };
 }
 
 async function setLeverageIfPossible(requestFn = bybitRequest) {
@@ -1277,13 +1408,16 @@ module.exports = {
   getTrailingStopPrice,
   getNextTrailingStopPrice,
   getTradingLockoutReason,
+  summarizeReadinessChecks,
   getWatWindowStart,
   getFiveHourRange,
   evaluateFiveHourMarket,
   evaluateMarketGateAtTime,
   recheckMarketGateNow,
+  getTradeReadiness,
   getChronologicalCandles,
   findSwingPoints,
   isRangingMarket,
   getSignal,
+  getSignalAnalysis,
 };
