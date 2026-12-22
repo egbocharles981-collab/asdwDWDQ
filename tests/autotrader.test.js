@@ -167,7 +167,13 @@ test('disables trading on weekends and holiday lockout dates', () => {
   assert.equal(getTradingLockoutReason(new Date(2026, 10, 27)), null);
 });
 
-function createMarketCandles(currentDayStart, highOutcomeDays = 6, lowOutcomeDays = 4, includeCurrentNextWindow = false) {
+function createMarketCandles(
+  currentDayStart,
+  highOutcomeDays = 6,
+  lowOutcomeDays = 4,
+  includeCurrentNextWindow = false,
+  includeNeutralBoundaryDay = false
+) {
   const candles = [];
   const addCandle = (time, high, low = 100) => {
     candles.push({ time, high, low, close: 100 });
@@ -178,14 +184,17 @@ function createMarketCandles(currentDayStart, highOutcomeDays = 6, lowOutcomeDay
     const firstRange = dayOffset <= highOutcomeDays
       ? 3.0
       : dayOffset <= highOutcomeDays + lowOutcomeDays
-        ? 2.9
-        : 7.5 + dayOffset / 100;
+        ? 2.8
+        : includeNeutralBoundaryDay && dayOffset === highOutcomeDays + lowOutcomeDays + 1
+          ? 2.9
+          : 7.5 + dayOffset / 100;
     for (let hour = 0; hour < 24; hour += 1) {
       let high = 100;
       if (hour === 4) high = 100 + firstRange;
       if (hour === 8) {
         if (dayOffset <= highOutcomeDays) high = 103.0;
-        else if (dayOffset <= highOutcomeDays + lowOutcomeDays) high = 102.9;
+        else if (dayOffset <= highOutcomeDays + lowOutcomeDays) high = 102.8;
+        else if (includeNeutralBoundaryDay && dayOffset === highOutcomeDays + lowOutcomeDays + 1) high = 102.9;
         else high = 102.95;
       }
       addCandle(dayStart + hour * 60 * 60 * 1000, high);
@@ -234,6 +243,18 @@ test('counts thresholds using cumulative ranges from midnight through the checkp
   assert.ok(Math.abs(result.currentCumulativeRange - 3) < 1e-10);
   assert.ok(Math.abs(result.currentFirstWindowRange - 3) < 1e-10);
   assert.equal(result.highRangeDays, 6);
+  assert.equal(result.lowRangeDays, 4);
+  assert.equal(result.comparableDays, 10);
+  assert.equal(result.allowTrading, true);
+});
+
+test('does not count a historical range exactly at the 2.9% cutoff', () => {
+  const currentDayStart = Date.UTC(2026, 11, 12, 23);
+  const candles = createMarketCandles(currentDayStart, 5, 4, false, true);
+
+  const result = evaluateFiveHourMarket(candles, currentDayStart, currentDayStart + 5 * 60 * 60 * 1000);
+  assert.equal(result.ready, true);
+  assert.equal(result.highRangeDays, 5);
   assert.equal(result.lowRangeDays, 4);
   assert.equal(result.comparableDays, 10);
   assert.equal(result.allowTrading, true);
