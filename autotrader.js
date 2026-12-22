@@ -31,8 +31,8 @@ const INITIAL_TP_POINTS = 1000;
 const INITIAL_SL_POINTS = 500;
 const MARKET_WINDOW_HOURS = 5;
 const MARKET_HISTORY_DAYS = 90;
-const HIGH_RANGE_THRESHOLD_PERCENT = 2.5;
-const LOW_RANGE_THRESHOLD_PERCENT = 2.4;
+const HIGH_RANGE_THRESHOLD_PERCENT = 3.0;
+const LOW_RANGE_THRESHOLD_PERCENT = 2.9;
 const ONE_HOUR_MS = 60 * 60 * 1000;
 const WAT_DAY_MS = 24 * ONE_HOUR_MS;
 const SIMILAR_MARKET_DAYS = 10;
@@ -542,12 +542,10 @@ function evaluateFiveHourMarket(candles, windowStart, now = Date.now()) {
       historicalDayStart + elapsedDayMs,
       now
     );
-    const fullDayRange = getPriceRangePercent(candles, historicalDayStart, historicalDayStart + WAT_DAY_MS, now);
-    if (cumulativeRange === null || fullDayRange === null) continue;
+    if (cumulativeRange === null) continue;
     historicalDays.push({
       dayStart: historicalDayStart,
       cumulativeRange,
-      fullDayRange,
     });
   }
 
@@ -565,14 +563,8 @@ function evaluateFiveHourMarket(candles, windowStart, now = Date.now()) {
   let highRangeDays = 0;
   let lowRangeDays = 0;
   for (const similarDay of similarDays) {
-    const rangePercent = windowStart === currentDayStart
-      ? similarDay.fullDayRange
-      : getFiveHourRange(candles, similarDay.dayStart + (windowStart - currentDayStart), now);
-    if (rangePercent === null) {
-      return { ready: false, reason: 'A matching historical window is incomplete.' };
-    }
-    if (rangePercent > HIGH_RANGE_THRESHOLD_PERCENT) highRangeDays += 1;
-    if (rangePercent < LOW_RANGE_THRESHOLD_PERCENT) lowRangeDays += 1;
+    if (similarDay.cumulativeRange > HIGH_RANGE_THRESHOLD_PERCENT) highRangeDays += 1;
+    if (similarDay.cumulativeRange < LOW_RANGE_THRESHOLD_PERCENT) lowRangeDays += 1;
   }
 
   return {
@@ -652,9 +644,8 @@ async function refreshFiveHourMarketGate(now = Date.now()) {
       }
       marketGateDecision = result.allowTrading;
       lastMarketGateWindowStart = completedWindowStart;
-      const comparedOutcome = completedWindowStart === historyDayStart ? 'full-day' : 'matching-window';
       appendTradeLog(
-        `📊 WAT market gate for next window: ${result.allowTrading ? 'OPEN' : 'LOCKED'} | Comparison=00:00-${String(result.comparisonHours).padStart(2, '0')}:00 WAT | Cumulative range=${result.currentCumulativeRange.toFixed(2)}% | nearest ${result.comparableDays} of ${MARKET_HISTORY_DAYS} cumulative-range profiles, ${comparedOutcome} >${HIGH_RANGE_THRESHOLD_PERCENT}%=${result.highRangeDays}, <${LOW_RANGE_THRESHOLD_PERCENT}%=${result.lowRangeDays}`
+        `📊 WAT market gate for next window: ${result.allowTrading ? 'OPEN' : 'LOCKED'} | Comparison=00:00-${String(result.comparisonHours).padStart(2, '0')}:00 WAT | Current cumulative range=${result.currentCumulativeRange.toFixed(2)}% | nearest ${result.comparableDays} of ${MARKET_HISTORY_DAYS} historical cumulative ranges: >${HIGH_RANGE_THRESHOLD_PERCENT}%=${result.highRangeDays}, <${LOW_RANGE_THRESHOLD_PERCENT}%=${result.lowRangeDays}`
       );
     } catch (error) {
       console.error(chalk.red(`⚠️ Unable to refresh WAT five-hour market gate: ${error.message}`));

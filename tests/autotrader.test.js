@@ -175,25 +175,29 @@ function createMarketCandles(currentDayStart, highOutcomeDays = 6, lowOutcomeDay
 
   for (let dayOffset = 1; dayOffset <= 90; dayOffset += 1) {
     const dayStart = currentDayStart - dayOffset * 24 * 60 * 60 * 1000;
-    const firstRange = dayOffset <= 10 ? 1.9 + dayOffset / 200 : 7.5 + dayOffset / 100;
+    const firstRange = dayOffset <= highOutcomeDays
+      ? 3.1
+      : dayOffset <= highOutcomeDays + lowOutcomeDays
+        ? 2.8
+        : 7.5 + dayOffset / 100;
     for (let hour = 0; hour < 24; hour += 1) {
       let high = 100;
       if (hour === 4) high = 100 + firstRange;
       if (hour === 8) {
-        if (dayOffset <= highOutcomeDays) high = 102.6;
-        else if (dayOffset <= highOutcomeDays + lowOutcomeDays) high = 102.3;
-        else high = 102.45;
+        if (dayOffset <= highOutcomeDays) high = 103.1;
+        else if (dayOffset <= highOutcomeDays + lowOutcomeDays) high = 102.8;
+        else high = 102.95;
       }
       addCandle(dayStart + hour * 60 * 60 * 1000, high);
     }
   }
 
   for (let hour = 0; hour < 5; hour += 1) {
-    addCandle(currentDayStart + hour * 60 * 60 * 1000, hour === 4 ? 102 : 100);
+    addCandle(currentDayStart + hour * 60 * 60 * 1000, hour === 4 ? 102.95 : 100);
   }
   if (includeCurrentNextWindow) {
     for (let hour = 5; hour < 10; hour += 1) {
-      addCandle(currentDayStart + hour * 60 * 60 * 1000, hour === 8 ? 102 : 100);
+      addCandle(currentDayStart + hour * 60 * 60 * 1000, hour === 8 ? 101.5 : 100);
     }
   }
 
@@ -221,21 +225,21 @@ test('calculates WAT window high-low range and requires every hourly candle', ()
   assert.equal(getFiveHourRange(candles, windowStart, windowStart + 4 * 60 * 60 * 1000), null);
 });
 
-test('uses the 10 closest first-five-hour profiles to predict from their full-day outcomes', () => {
+test('counts thresholds using cumulative ranges from midnight through the checkpoint', () => {
   const currentDayStart = Date.UTC(2026, 11, 12, 23);
   const candles = createMarketCandles(currentDayStart);
 
   const result = evaluateFiveHourMarket(candles, currentDayStart, currentDayStart + 5 * 60 * 60 * 1000);
   assert.equal(result.ready, true);
-  assert.ok(Math.abs(result.currentCumulativeRange - 2) < 1e-10);
-  assert.ok(Math.abs(result.currentFirstWindowRange - 2) < 1e-10);
+  assert.ok(Math.abs(result.currentCumulativeRange - 2.95) < 1e-10);
+  assert.ok(Math.abs(result.currentFirstWindowRange - 2.95) < 1e-10);
   assert.equal(result.highRangeDays, 6);
   assert.equal(result.lowRangeDays, 4);
   assert.equal(result.comparableDays, 10);
   assert.equal(result.allowTrading, true);
 });
 
-test('uses the same similar-day cohort for later windows', () => {
+test('uses cumulative ranges through the current checkpoint for later windows', () => {
   const currentDayStart = Date.UTC(2026, 11, 12, 23);
   const candles = createMarketCandles(currentDayStart, 6, 4, true);
   const currentSecondWindowCandle = candles.find((candle) => candle.time === currentDayStart + 8 * 60 * 60 * 1000);
@@ -269,7 +273,7 @@ test('compares cumulative WAT ranges at each checkpoint through the end of the d
   }
 
   const checkpoints = [
-    { startHour: 0, endHour: 5, expectedRange: 2 },
+    { startHour: 0, endHour: 5, expectedRange: 2.95 },
     { startHour: 5, endHour: 10, expectedRange: 5 },
     { startHour: 10, endHour: 15, expectedRange: 6 },
     { startHour: 15, endHour: 20, expectedRange: 7 },
@@ -301,7 +305,7 @@ test('keeps the next window locked when the similar-day high and low counts tie'
   assert.equal(result.allowTrading, false);
 });
 
-test('does not open the next window when 90 complete historical days are unavailable', () => {
+test('does not open the next window when 90 historical cumulative ranges are unavailable', () => {
   const currentDayStart = Date.UTC(2026, 11, 12, 23);
   const candles = Array.from({ length: 5 }, (_, hour) => ({
     time: currentDayStart + hour * 60 * 60 * 1000,
