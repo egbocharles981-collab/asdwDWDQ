@@ -741,15 +741,7 @@ async function getTradeReadiness(symbol = currentSymbol, interval = currentInter
   const activePosition = checkingCurrentBotState ? currentPosition : null;
   const openingPosition = checkingCurrentBotState && isOpeningPosition;
   const sameSidePositionConflict = Boolean(signalAnalysis.signal && signalAnalysis.signal === activePosition);
-  const readinessScore = summarizeReadinessChecks([
-    { passed: checkingRunningBot },
-    { passed: !lockoutReason },
-    { passed: marketGate.allowed },
-    { passed: Boolean(signalAnalysis.signal) },
-    { passed: cooldownRemainingSeconds === 0 },
-    { passed: !sameSidePositionConflict },
-    { passed: !openingPosition },
-  ]);
+  const tradeProximity = calculateTradeProximity(signalAnalysis.spreadHistory, signalAnalysis.signal);
   const blockers = [];
 
   if (!checkingRunningBot) blockers.push('The bot is stopped; this is a calculation-only check.');
@@ -776,7 +768,8 @@ async function getTradeReadiness(symbol = currentSymbol, interval = currentInter
     marketGateOpen: marketGate.allowed,
     lockoutReason,
     signal: signalAnalysis.signal,
-    directionalBias: signalAnalysis.spread > 0 ? 'BUY' : signalAnalysis.spread < 0 ? 'SELL' : null,
+    nextCrossoverSide: tradeProximity.side,
+    gapTrend: tradeProximity.gapTrend,
     signalReason: signalAnalysis.reason,
     crossoversInLookback: signalAnalysis.crossovers,
     rangingMarket: signalAnalysis.ranging,
@@ -790,7 +783,8 @@ async function getTradeReadiness(symbol = currentSymbol, interval = currentInter
     openingPosition,
     checkingRunningBot,
     canBeginConfirmation,
-    ...readinessScore,
+    proximityScore: tradeProximity.score,
+    normalizedGapPercent: tradeProximity.normalizedGapPercent,
     confirmationSeconds: CONFIRMATION_WAIT / 1000,
     blockers,
     summary,
@@ -926,10 +920,12 @@ function getSignalAnalysis(candles, swingCandles = candles) {
   const closes = orderedCandles.map((c) => c.close);
   const sma5 = SMA.calculate({ period: 5, values: closes });
   const sma10 = SMA.calculate({ period: 10, values: closes });
+  const alignedSma5 = sma5.slice(sma5.length - sma10.length);
+  const spreadHistory = alignedSma5.map((value, index) => value - sma10[index]);
   const crossovers = countMovingAverageCrossovers(orderedCandles, 5, 10, 10);
   const ranging = isRangingMarket(swingCandles);
   if (sma5.length < 2 || sma10.length < 2) {
-    return { signal: null, reason: 'Not enough candles to compare the 5-period and 10-period SMAs.', ranging, crossovers };
+    return { signal: null, reason: 'Not enough candles to compare the 5-period and 10-period SMAs.', ranging, crossovers, spreadHistory };
   }
 
   const prev5 = sma5[sma5.length - 2];
@@ -940,19 +936,53 @@ function getSignalAnalysis(candles, swingCandles = candles) {
   const spreadPercent = last10 !== 0 ? (spread / last10) * 100 : null;
 
   if (ranging) {
-    return { signal: null, reason: 'The 4-hour swing filter detects a ranging market.', ranging, crossovers, last5, last10, spread, spreadPercent };
+    return { signal: null, reason: 'The 4-hour swing filter detects a ranging market.', ranging, crossovers, last5, last10, spread, spreadPercent, spreadHistory };
   }
   if (crossovers > 1) {
-    return { signal: null, reason: `There were ${crossovers} SMA crossovers in the last 10 candles; the bot skips choppy signals.`, ranging, crossovers, last5, last10, spread, spreadPercent };
+    return { signal: null, reason: `There were ${crossovers} SMA crossovers in the last 10 candles; the bot skips choppy signals.`, ranging, crossovers, last5, last10, spread, spreadPercent, spreadHistory };
   }
 
   if (prev5 < prev10 && last5 > last10) {
-    return { signal: 'BUY', reason: 'A fresh bullish SMA crossover is present.', ranging, crossovers, last5, last10, spread, spreadPercent };
+    return { signal: 'BUY', reason: 'A fresh bullish SMA crossover is present.', ranging, crossovers, last5, last10, spread, spreadPercent, spreadHistory };
   }
   if (prev5 > prev10 && last5 < last10) {
-    return { signal: 'SELL', reason: 'A fresh bearish SMA crossover is present.', ranging, crossovers, last5, last10, spread, spreadPercent };
+    return { signal: 'SELL', reason: 'A fresh bearish SMA crossover is present.', ranging, crossovers, last5, last10, spread, spreadPercent, spreadHistory };
   }
-  return { signal: null, reason: 'Waiting for a fresh 5/10 SMA crossover.', ranging, crossovers, last5, last10, spread, spreadPercent };
+  return { signal: null, reason: 'Waiting for a fresh 5/10 SMA crossover.', ranging, crossovers, last5, last10, spread, spreadPercent, spreadHistory };
+}
+
+function calculateTradeProximity(spreadHistory, signal = null) {
+  const spreads = Array.isArray(spreadHistory)
+    ? spreadHistory.filter(Number.isFinite).slice(-10)
+    : [];
+  if (spreads.length === 0) {
+    return { score: 0, side: signal, gapTrend: 'unavailable', normalizedGapPercent: null };
+  }
+
+  const currentSpread = spreads[spreads.length - 1];
+  const previousSpread = spreads.length > 1 ? spreads[spreads.length - 2] : null;
+  const currentGap = Math.abs(currentSpread);
+  const previousGap = previousSpread === null ? null : Math.abs(previousSpread);
+  const widestRecentGap = Math.max(...spreads.map(Math.abs));
+  const normalizedGapPercent = widestRecentGap === 0 ? 0 : (currentGap / widestRecentGap) * 100;
+  const score = signal
+    ? 100
+    : Math.max(0, Math.min(100, Math.round(100 - normalizedGapPercent)));
+  const side = signal || (
+    currentSpread > 0 ? 'SELL'
+      : currentSpread < 0 ? 'BUY'
+        : previousSpread > 0 ? 'SELL'
+          : previousSpread < 0 ? 'BUY' : null
+  );
+  const gapTrend = previousGap === null
+    ? 'unavailable'
+    : currentGap < previousGap
+      ? 'narrowing'
+      : currentGap > previousGap
+        ? 'widening'
+        : 'unchanged';
+
+  return { score, side, gapTrend, normalizedGapPercent };
 }
 
 function sleep(ms) {
@@ -992,16 +1022,6 @@ async function cancelAllOrders() {
   } catch (e) {
     console.error("⚠️ Failed to cancel open orders:", e.message);
   }
-}
-
-function summarizeReadinessChecks(checks) {
-  const checksPassed = checks.filter((check) => check.passed).length;
-  const checksTotal = checks.length;
-  return {
-    checksPassed,
-    checksTotal,
-    score: checksTotal > 0 ? Math.round((checksPassed / checksTotal) * 100) : 0,
-  };
 }
 
 async function setLeverageIfPossible(requestFn = bybitRequest) {
@@ -1408,7 +1428,7 @@ module.exports = {
   getTrailingStopPrice,
   getNextTrailingStopPrice,
   getTradingLockoutReason,
-  summarizeReadinessChecks,
+  calculateTradeProximity,
   getWatWindowStart,
   getFiveHourRange,
   evaluateFiveHourMarket,

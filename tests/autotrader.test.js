@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { setLeverageIfPossible, buildExitOrderParams, buildSlTpOrders, extractPositionForSymbol, parsePositionEntryPrice, parsePositionQty, getNextTrailingStopPrice, getScaledPositionQty, getTradingLockoutReason, summarizeReadinessChecks, getWatWindowStart, getFiveHourRange, evaluateFiveHourMarket, evaluateMarketGateAtTime, isRangingMarket, getSignal, getSignalAnalysis } = require('../autotrader');
+const { setLeverageIfPossible, buildExitOrderParams, buildSlTpOrders, extractPositionForSymbol, parsePositionEntryPrice, parsePositionQty, getNextTrailingStopPrice, getScaledPositionQty, getTradingLockoutReason, calculateTradeProximity, getWatWindowStart, getFiveHourRange, evaluateFiveHourMarket, evaluateMarketGateAtTime, isRangingMarket, getSignal, getSignalAnalysis } = require('../autotrader');
 const { buildClosePositionOrder } = require('../closeAllTrades');
 
 test('returns true when leverage is already set and API reports unchanged', async () => {
@@ -182,15 +182,18 @@ test('reports SMA separation while waiting for a fresh crossover', () => {
   assert.ok(analysis.spread > 0);
 });
 
-test('scores readiness as the rounded percentage of passed entry checks', () => {
-  const checks = [true, true, false, false, true, true, false]
-    .map((passed) => ({ passed }));
+test('scores proximity from the current SMA gap relative to recent gaps and reports the next crossover side', () => {
+  const approachingSell = calculateTradeProximity([1, 3, 5, 2]);
+  const movingAway = calculateTradeProximity([1, 3, 4, 5]);
+  const freshBuySignal = calculateTradeProximity([-2, 1], 'BUY');
 
-  assert.deepEqual(summarizeReadinessChecks(checks), {
-    checksPassed: 4,
-    checksTotal: 7,
-    score: 57,
-  });
+  assert.equal(approachingSell.score, 60);
+  assert.equal(approachingSell.side, 'SELL');
+  assert.equal(approachingSell.gapTrend, 'narrowing');
+  assert.equal(movingAway.score, 0);
+  assert.equal(movingAway.gapTrend, 'widening');
+  assert.equal(freshBuySignal.score, 100);
+  assert.equal(freshBuySignal.side, 'BUY');
 });
 
 test('disables trading on weekends and holiday lockout dates', () => {

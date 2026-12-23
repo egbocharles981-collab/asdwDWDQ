@@ -130,7 +130,7 @@
     <div id="marketGateResult" role="status" aria-live="polite" style="margin:0 0 15px;color:#c9d1d9;"></div>
 
     <h3>Trade Readiness</h3>
-    <p style="color:#8b949e;font-size:12px;">The 1–100 score is the percentage of seven entry checks currently passed, not a probability. SMA distance is informational, not a prediction or ETA.</p>
+    <p style="color:#8b949e;font-size:12px;">Crossover proximity compares the current 5/10 SMA gap with the widest gap in the last 10 samples. It is not a probability; gate and strategy filters can still block entry.</p>
     <button id="tradeReadinessBtn" style="background:#1f6feb;">Check Trade Readiness</button>
     <div id="tradeReadinessResult" role="status" aria-live="polite" style="margin:0 0 15px;color:#c9d1d9;"></div>
 
@@ -517,10 +517,13 @@ document.addEventListener('DOMContentLoaded', () => {
         : '';
       const sideText = result.signal
         ? `${result.signal} signal`
-        : result.directionalBias
-          ? `${result.directionalBias} bias (not a valid entry signal)`
-          : 'no directional bias';
-      resultEl.textContent = `${result.score}/100 (${result.checksPassed}/${result.checksTotal} entry checks passed; not a probability). Side: ${sideText}. ${result.canBeginConfirmation ? 'READY TO CONFIRM' : 'NOT READY'} for ${result.symbol} (${result.interval}) as of ${checkTime} WAT. Gate: ${result.marketGateOpen ? 'OPEN' : 'LOCKED'}. Signal: ${result.signal || 'none'}. ${gapText}. ${result.summary}${blockersText}`;
+        : result.nextCrossoverSide
+          ? `${result.nextCrossoverSide} next-crossover side`
+          : 'side unavailable';
+      const gapProgressText = result.normalizedGapPercent === null
+        ? 'SMA crossover distance unavailable'
+        : `current gap is ${result.normalizedGapPercent.toFixed(1)}% of its widest recent gap; it is ${result.gapTrend}`;
+      resultEl.textContent = `${result.proximityScore}/100 crossover proximity (not a probability). Side: ${sideText}. ${gapProgressText}. ${result.canBeginConfirmation ? 'READY TO CONFIRM' : 'NOT READY'} for ${result.symbol} (${result.interval}) as of ${checkTime} WAT. Gate: ${result.marketGateOpen ? 'OPEN' : 'LOCKED'}. Signal: ${result.signal || 'none'}. ${gapText}. ${result.summary}${blockersText}`;
       resultEl.style.color = result.canBeginConfirmation ? '#3fb950' : '#c9d1d9';
     } catch (error) {
       const message = error.response?.data?.error || error.response?.data?.message || error.message || 'Unknown error';
