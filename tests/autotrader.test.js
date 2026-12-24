@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { setLeverageIfPossible, buildExitOrderParams, buildSlTpOrders, extractPositionForSymbol, parsePositionEntryPrice, parsePositionQty, getNextTrailingStopPrice, getScaledPositionQty, getTradingLockoutReason, calculateTradeProximity, getWatWindowStart, getFiveHourRange, evaluateFiveHourMarket, evaluateMarketGateAtTime, isRangingMarket, getSignal, getSignalAnalysis } = require('../autotrader');
+const { setLeverageIfPossible, buildExitOrderParams, buildSlTpOrders, extractPositionForSymbol, parsePositionEntryPrice, parsePositionQty, getNextTrailingStopPrice, getScaledPositionQty, getTradingLockoutReason, summarizeBlockedTrades, calculateTradeProximity, getWatWindowStart, getFiveHourRange, evaluateFiveHourMarket, evaluateMarketGateAtTime, isRangingMarket, getSignal, getSignalAnalysis } = require('../autotrader');
 const { buildClosePositionOrder } = require('../closeAllTrades');
 
 test('returns true when leverage is already set and API reports unchanged', async () => {
@@ -154,10 +154,15 @@ test('uses separate swing candles to filter a one-hour signal', () => {
   ];
 
   assert.equal(getSignal(signalCandles, rangingSwingCandles), null);
+  const rangingAnalysis = getSignalAnalysis(signalCandles, rangingSwingCandles);
+  assert.equal(rangingAnalysis.candidateSignal, 'BUY');
+  assert.equal(rangingAnalysis.signal, null);
   assert.equal(getSignal(signalCandles, trendingSwingCandles), 'BUY');
 
   const analysis = getSignalAnalysis(signalCandles, trendingSwingCandles);
   assert.equal(analysis.signal, 'BUY');
+  assert.equal(analysis.candidateSignal, 'BUY');
+  assert.equal(analysis.signalCandleTime, 11);
   assert.ok(analysis.spread > 0);
   assert.ok(analysis.spreadPercent > 0);
 });
@@ -194,6 +199,21 @@ test('scores proximity from the current SMA gap relative to recent gaps and repo
   assert.equal(movingAway.gapTrend, 'widening');
   assert.equal(freshBuySignal.score, 100);
   assert.equal(freshBuySignal.side, 'BUY');
+});
+
+test('counts distinct blocked crossover events and summarizes blocker reasons per pair and timeframe', () => {
+  const events = [
+    { eventId: 'BTCUSDT:1h:BUY:100', reason: 'market_gate', symbol: 'BTCUSDT', interval: '1h' },
+    { eventId: 'BTCUSDT:1h:BUY:100', reason: 'cooldown', symbol: 'BTCUSDT', interval: '1h' },
+    { eventId: 'BTCUSDT:1h:BUY:100', reason: 'market_gate', symbol: 'BTCUSDT', interval: '1h' },
+    { eventId: 'BTCUSDT:1h:SELL:200', reason: 'ranging_market', symbol: 'BTCUSDT', interval: '1h' },
+    { eventId: 'ETHUSDT:1h:BUY:300', reason: 'market_gate', symbol: 'ETHUSDT', interval: '1h' },
+  ];
+
+  assert.deepEqual(summarizeBlockedTrades(events, 'BTCUSDT', '1h'), {
+    total: 2,
+    byReason: { market_gate: 1, cooldown: 1, ranging_market: 1 },
+  });
 });
 
 test('disables trading on weekends and holiday lockout dates', () => {

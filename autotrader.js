@@ -76,10 +76,77 @@ function appendTradeLog(message) {
   const entry = `[${new Date().toISOString()}] ${message}\n`;
   try {
     fs.appendFileSync(LOG_FILE, entry);
+    console.log(entry.trim());
+    return true;
   } catch (err) {
     console.warn(chalk.yellow(`⚠️ Unable to append to ${LOG_FILE}: ${err.message}`));
+    return false;
   }
-  console.log(entry.trim());
+}
+
+const BLOCKED_TRADE_LOG_MARKER = '[BLOCKED TRADE] ';
+let blockedTradeEventsCache = null;
+
+function getBlockedTradeEvents() {
+  if (blockedTradeEventsCache) return blockedTradeEventsCache;
+  blockedTradeEventsCache = [];
+  if (!fs.existsSync(LOG_FILE)) return blockedTradeEventsCache;
+
+  const log = fs.readFileSync(LOG_FILE, 'utf8');
+  for (const line of log.split(/\r?\n/)) {
+    const markerIndex = line.indexOf(BLOCKED_TRADE_LOG_MARKER);
+    if (markerIndex === -1) continue;
+    try {
+      const event = JSON.parse(line.slice(markerIndex + BLOCKED_TRADE_LOG_MARKER.length));
+      if (event && event.eventId && event.reason && event.symbol && event.interval) {
+        blockedTradeEventsCache.push(event);
+      }
+    } catch (error) {
+      console.warn(`⚠️ Unable to parse blocked-trade log entry: ${error.message}`);
+    }
+  }
+  return blockedTradeEventsCache;
+}
+
+function recordBlockedTrade(reason, analysis, symbol = currentSymbol, interval = currentInterval) {
+  if (!analysis.candidateSignal || !Number.isFinite(analysis.signalCandleTime)) return;
+  const eventId = `${symbol}:${interval}:${analysis.candidateSignal}:${analysis.signalCandleTime}`;
+  const events = getBlockedTradeEvents();
+  if (events.some((event) => event.eventId === eventId && event.reason === reason)) return;
+
+  const event = {
+    eventId,
+    reason,
+    symbol,
+    interval,
+    side: analysis.candidateSignal,
+    candleTime: analysis.signalCandleTime,
+  };
+  if (appendTradeLog(`⛔ ${BLOCKED_TRADE_LOG_MARKER}${JSON.stringify(event)}`)) {
+    events.push(event);
+  }
+}
+
+function summarizeBlockedTrades(events, symbol, interval) {
+  const matchingEventsByKey = new Map();
+  for (const event of events) {
+    if (event.symbol !== symbol || event.interval !== interval) continue;
+    matchingEventsByKey.set(`${event.eventId}:${event.reason}`, event);
+  }
+  const matchingEvents = Array.from(matchingEventsByKey.values());
+  const distinctTrades = new Set(matchingEvents.map((event) => event.eventId));
+  const byReason = {};
+  for (const event of matchingEvents) {
+    byReason[event.reason] = (byReason[event.reason] || 0) + 1;
+  }
+  return {
+    total: distinctTrades.size,
+    byReason,
+  };
+}
+
+function getBlockedTradeSummary(symbol, interval) {
+  return summarizeBlockedTrades(getBlockedTradeEvents(), symbol, interval);
 }
 
 let timeOffset = 0;
@@ -708,7 +775,7 @@ async function getTradeReadiness(symbol = currentSymbol, interval = currentInter
   const lockoutReason = getTradingLockoutReason(new Date(now));
   const [candles, swingCandles] = await Promise.all([
     getCandles(interval, symbol),
-    getCandles('4h', symbol),
+    getCandles('1h', symbol),
   ]);
   const signalAnalysis = getSignalAnalysis(candles, swingCandles);
 
@@ -785,6 +852,7 @@ async function getTradeReadiness(symbol = currentSymbol, interval = currentInter
     canBeginConfirmation,
     proximityScore: tradeProximity.score,
     normalizedGapPercent: tradeProximity.normalizedGapPercent,
+    blockedTradeCount: getBlockedTradeSummary(symbol, interval),
     confirmationSeconds: CONFIRMATION_WAIT / 1000,
     blockers,
     summary,
@@ -925,7 +993,7 @@ function getSignalAnalysis(candles, swingCandles = candles) {
   const crossovers = countMovingAverageCrossovers(orderedCandles, 5, 10, 10);
   const ranging = isRangingMarket(swingCandles);
   if (sma5.length < 2 || sma10.length < 2) {
-    return { signal: null, reason: 'Not enough candles to compare the 5-period and 10-period SMAs.', ranging, crossovers, spreadHistory };
+    return { signal: null, candidateSignal: null, signalCandleTime: null, reason: 'Not enough candles to compare the 5-period and 10-period SMAs.', ranging, crossovers, spreadHistory };
   }
 
   const prev5 = sma5[sma5.length - 2];
@@ -934,21 +1002,31 @@ function getSignalAnalysis(candles, swingCandles = candles) {
   const last10 = sma10[sma10.length - 1];
   const spread = last5 - last10;
   const spreadPercent = last10 !== 0 ? (spread / last10) * 100 : null;
+  const candidateSignal = prev5 < prev10 && last5 > last10
+    ? 'BUY'
+    : prev5 > prev10 && last5 < last10
+      ? 'SELL'
+      : null;
+  const signalCandleTime = Number(orderedCandles[orderedCandles.length - 1]?.time);
+  const signalEvent = {
+    candidateSignal,
+    signalCandleTime: Number.isFinite(signalCandleTime) ? signalCandleTime : null,
+  };
 
   if (ranging) {
-    return { signal: null, reason: 'The 4-hour swing filter detects a ranging market.', ranging, crossovers, last5, last10, spread, spreadPercent, spreadHistory };
+    return { signal: null, ...signalEvent, reason: 'The 1-hour swing filter detects a ranging market.', ranging, crossovers, last5, last10, spread, spreadPercent, spreadHistory };
   }
   if (crossovers > 1) {
-    return { signal: null, reason: `There were ${crossovers} SMA crossovers in the last 10 candles; the bot skips choppy signals.`, ranging, crossovers, last5, last10, spread, spreadPercent, spreadHistory };
+    return { signal: null, ...signalEvent, reason: `There were ${crossovers} SMA crossovers in the last 10 candles; the bot skips choppy signals.`, ranging, crossovers, last5, last10, spread, spreadPercent, spreadHistory };
   }
 
   if (prev5 < prev10 && last5 > last10) {
-    return { signal: 'BUY', reason: 'A fresh bullish SMA crossover is present.', ranging, crossovers, last5, last10, spread, spreadPercent, spreadHistory };
+    return { signal: 'BUY', ...signalEvent, reason: 'A fresh bullish SMA crossover is present.', ranging, crossovers, last5, last10, spread, spreadPercent, spreadHistory };
   }
   if (prev5 > prev10 && last5 < last10) {
-    return { signal: 'SELL', reason: 'A fresh bearish SMA crossover is present.', ranging, crossovers, last5, last10, spread, spreadPercent, spreadHistory };
+    return { signal: 'SELL', ...signalEvent, reason: 'A fresh bearish SMA crossover is present.', ranging, crossovers, last5, last10, spread, spreadPercent, spreadHistory };
   }
-  return { signal: null, reason: 'Waiting for a fresh 5/10 SMA crossover.', ranging, crossovers, last5, last10, spread, spreadPercent, spreadHistory };
+  return { signal: null, ...signalEvent, reason: 'Waiting for a fresh 5/10 SMA crossover.', ranging, crossovers, last5, last10, spread, spreadPercent, spreadHistory };
 }
 
 function calculateTradeProximity(spreadHistory, signal = null) {
@@ -1319,28 +1397,60 @@ async function monitorTrailingStop(side, entryPrice, tp, sl, remainingQty = 0) {
   }
 }
 
+async function recordBlockedTradeAtEarlyCheck(reason) {
+  try {
+    const [candles, swingCandles] = await Promise.all([
+      getCandles(currentInterval, currentSymbol),
+      getCandles('1h', currentSymbol),
+    ]);
+    const analysis = getSignalAnalysis(candles, swingCandles);
+    if (analysis.candidateSignal && !analysis.signal) {
+      recordBlockedTrade(analysis.ranging ? 'ranging_market' : 'crossover_limit', analysis);
+    } else if (analysis.signal) {
+      recordBlockedTrade(reason, analysis);
+    }
+  } catch (error) {
+    console.error(`⚠️ Unable to count blocked trade during ${reason} check:`, error.message);
+  }
+}
+
 async function tradingWatcher() {
   try {
     const lockoutReason = getTradingLockoutReason();
     if (lockoutReason) {
+      await recordBlockedTradeAtEarlyCheck('trading_lockout');
       appendTradeLog(`⏸️ Trading disabled: ${lockoutReason}.`);
       return;
     }
 
     const marketGate = await refreshFiveHourMarketGate();
     if (!marketGate.allowed) {
+      await recordBlockedTradeAtEarlyCheck('market_gate');
       return;
     }
 
     const candles = await getCandles();
-    const swingCandles = await getCandles("4h");
-    const signal = getSignal(candles, swingCandles);
+    const swingCandles = await getCandles("1h");
+    const signalAnalysis = getSignalAnalysis(candles, swingCandles);
+    const signal = signalAnalysis.signal;
+
+    if (signalAnalysis.candidateSignal && !signal) {
+      recordBlockedTrade(signalAnalysis.ranging ? 'ranging_market' : 'crossover_limit', signalAnalysis);
+    }
 
     const timeSinceLastTrade = (Date.now() - lastTradeTime) / 1000;
     if (timeSinceLastTrade < 1800) {
+      if (signal) recordBlockedTrade('cooldown', signalAnalysis);
       const remaining = Math.ceil((1800 - timeSinceLastTrade) / 60);
       console.log(chalk.gray(`⏳ Cooldown active (${remaining}m left before next trade)...`));
       return;
+    }
+
+    if (signal && signal === currentPosition) {
+      recordBlockedTrade('same_side_position', signalAnalysis);
+    }
+    if (signal && isOpeningPosition) {
+      recordBlockedTrade('position_opening', signalAnalysis);
     }
 
     if (signal && signal !== currentPosition && !isOpeningPosition) {
@@ -1348,7 +1458,7 @@ async function tradingWatcher() {
       console.log(chalk.magenta(`[Signal] ${signal} detected. Waiting ${CONFIRMATION_WAIT / 1000}s for confirmation...`));
       await sleep(CONFIRMATION_WAIT);
       const newCandles = await getCandles();
-      const newSwingCandles = await getCandles("4h");
+      const newSwingCandles = await getCandles("1h");
       const confirmSignal = getSignal(newCandles, newSwingCandles);
 
       if (confirmSignal === signal) {
@@ -1362,6 +1472,7 @@ async function tradingWatcher() {
           isOpeningPosition = false;
         }
       } else {
+        recordBlockedTrade('confirmation_failed', signalAnalysis);
         appendTradeLog(`⚠️ [Ignored] ${signal} invalidated after ${CONFIRMATION_WAIT / 1000}s. No trade placed.`);
         console.log(chalk.gray(`[Ignored] ${signal} invalidated after ${CONFIRMATION_WAIT / 1000}s.`));
       }
@@ -1428,6 +1539,7 @@ module.exports = {
   getTrailingStopPrice,
   getNextTrailingStopPrice,
   getTradingLockoutReason,
+  summarizeBlockedTrades,
   calculateTradeProximity,
   getWatWindowStart,
   getFiveHourRange,

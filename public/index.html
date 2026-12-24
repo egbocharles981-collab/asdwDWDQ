@@ -523,7 +523,22 @@ document.addEventListener('DOMContentLoaded', () => {
       const gapProgressText = result.normalizedGapPercent === null
         ? 'SMA crossover distance unavailable'
         : `current gap is ${result.normalizedGapPercent.toFixed(1)}% of its widest recent gap; it is ${result.gapTrend}`;
-      resultEl.textContent = `${result.proximityScore}/100 crossover proximity (not a probability). Side: ${sideText}. ${gapProgressText}. ${result.canBeginConfirmation ? 'READY TO CONFIRM' : 'NOT READY'} for ${result.symbol} (${result.interval}) as of ${checkTime} WAT. Gate: ${result.marketGateOpen ? 'OPEN' : 'LOCKED'}. Signal: ${result.signal || 'none'}. ${gapText}. ${result.summary}${blockersText}`;
+      const blockedTradeCount = result.blockedTradeCount || { total: 0, byReason: {} };
+      const blockedReasonLabels = {
+        trading_lockout: 'calendar lockout',
+        market_gate: 'market gate',
+        ranging_market: 'ranging-market filter',
+        crossover_limit: 'crossover-count filter',
+        cooldown: 'cooldown',
+        same_side_position: 'same-side position',
+        position_opening: 'position opening',
+        confirmation_failed: 'failed 2-minute confirmation',
+      };
+      const blockedBreakdown = Object.entries(blockedTradeCount.byReason)
+        .map(([reason, count]) => `${blockedReasonLabels[reason] || reason}: ${count}`)
+        .join(', ');
+      const blockedText = ` Distinct trade signals blocked since counting began: ${blockedTradeCount.total}${blockedBreakdown ? ` (${blockedBreakdown}; reason counts can overlap)` : ''}.`;
+      resultEl.textContent = `${result.proximityScore}/100 crossover proximity (not a probability). Side: ${sideText}. ${gapProgressText}. ${result.canBeginConfirmation ? 'READY TO CONFIRM' : 'NOT READY'} for ${result.symbol} (${result.interval}) as of ${checkTime} WAT. Gate: ${result.marketGateOpen ? 'OPEN' : 'LOCKED'}. Signal: ${result.signal || 'none'}. ${gapText}. ${result.summary}${blockersText}${blockedText}`;
       resultEl.style.color = result.canBeginConfirmation ? '#3fb950' : '#c9d1d9';
     } catch (error) {
       const message = error.response?.data?.error || error.response?.data?.message || error.message || 'Unknown error';
