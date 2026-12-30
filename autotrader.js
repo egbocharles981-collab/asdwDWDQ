@@ -7,6 +7,7 @@ const https = require('https');
 const { SMA } = require("technicalindicators");
 const chalk = require("chalk");
 const fs = require("fs");
+const { aggregateFiveMinuteCandles } = require('./candleUtils');
 const {
   buildExitOrderParams: buildSLTPExitOrderParams,
   buildSlTpOrders: buildSLTPOrderSet,
@@ -16,7 +17,7 @@ const API_KEY = process.env.API_KEY;
 const API_SECRET = process.env.API_SECRET;
 const BYBIT_BASE_URL = process.env.BYBIT_BASE_URL || 'https://api.bybit.com';
 const SYMBOL = "BTCUSDT";
-const INTERVAL = "1h";
+const INTERVAL = "50m";
 const DEFAULT_QUANTITY = 0.005;
 let configuredQty = DEFAULT_QUANTITY;
 const LEVERAGE = 50;
@@ -61,6 +62,7 @@ const INTERVAL_MS = {
   "5m": 5 * 60 * 1000,
   "15m": 15 * 60 * 1000,
   "30m": 30 * 60 * 1000,
+  "50m": 50 * 60 * 1000,
   "1h": 60 * 60 * 1000,
   "4h": 4 * 60 * 60 * 1000,
   "1d": 24 * 60 * 60 * 1000,
@@ -510,13 +512,15 @@ function mapIntervalToBybit(interval) {
 }
 
 async function getCandles(interval = currentInterval, symbol = currentSymbol) {
-  const intervalValue = mapIntervalToBybit(interval);
+  const isFiftyMinuteInterval = interval === '50m';
+  const intervalValue = isFiftyMinuteInterval ? '5' : mapIntervalToBybit(interval);
+  const limit = isFiftyMinuteInterval ? 1000 : 100;
   // public market data: retry transient network errors
   let data;
   for (let attempt = 1; attempt <= 3; attempt += 1) {
     try {
       const resp = await axios.get(`${BYBIT_BASE_URL}/v5/market/kline`, {
-        params: { symbol, interval: intervalValue, limit: 100 },
+        params: { symbol, interval: intervalValue, limit },
         timeout: 15000,
       });
       data = resp.data;
@@ -541,7 +545,7 @@ async function getCandles(interval = currentInterval, symbol = currentSymbol) {
     close: parseFloat(c[4]),
   }));
 
-  return candles;
+  return isFiftyMinuteInterval ? aggregateFiveMinuteCandles(candles) : candles;
 }
 
 function getWatWindowStart(timestamp) {
@@ -773,11 +777,8 @@ async function getTradeReadiness(symbol = currentSymbol, interval = currentInter
 
   const checkingRunningBot = Boolean(watcherInterval);
   const lockoutReason = getTradingLockoutReason(new Date(now));
-  const [candles, swingCandles] = await Promise.all([
-    getCandles(interval, symbol),
-    getCandles('1h', symbol),
-  ]);
-  const signalAnalysis = getSignalAnalysis(candles, swingCandles);
+  const candles = await getCandles(interval, symbol);
+  const signalAnalysis = getSignalAnalysis(candles);
 
   let marketGate;
   if (checkingRunningBot) {
@@ -1014,7 +1015,7 @@ function getSignalAnalysis(candles, swingCandles = candles) {
   };
 
   if (ranging) {
-    return { signal: null, ...signalEvent, reason: 'The 1-hour swing filter detects a ranging market.', ranging, crossovers, last5, last10, spread, spreadPercent, spreadHistory };
+    return { signal: null, ...signalEvent, reason: 'The swing filter detects a ranging market.', ranging, crossovers, last5, last10, spread, spreadPercent, spreadHistory };
   }
   if (crossovers > 1) {
     return { signal: null, ...signalEvent, reason: `There were ${crossovers} SMA crossovers in the last 10 candles; the bot skips choppy signals.`, ranging, crossovers, last5, last10, spread, spreadPercent, spreadHistory };
@@ -1399,11 +1400,8 @@ async function monitorTrailingStop(side, entryPrice, tp, sl, remainingQty = 0) {
 
 async function recordBlockedTradeAtEarlyCheck(reason) {
   try {
-    const [candles, swingCandles] = await Promise.all([
-      getCandles(currentInterval, currentSymbol),
-      getCandles('1h', currentSymbol),
-    ]);
-    const analysis = getSignalAnalysis(candles, swingCandles);
+    const candles = await getCandles(currentInterval, currentSymbol);
+    const analysis = getSignalAnalysis(candles);
     if (analysis.candidateSignal && !analysis.signal) {
       recordBlockedTrade(analysis.ranging ? 'ranging_market' : 'crossover_limit', analysis);
     } else if (analysis.signal) {
@@ -1430,8 +1428,7 @@ async function tradingWatcher() {
     }
 
     const candles = await getCandles();
-    const swingCandles = await getCandles("1h");
-    const signalAnalysis = getSignalAnalysis(candles, swingCandles);
+    const signalAnalysis = getSignalAnalysis(candles);
     const signal = signalAnalysis.signal;
 
     if (signalAnalysis.candidateSignal && !signal) {
@@ -1458,8 +1455,7 @@ async function tradingWatcher() {
       console.log(chalk.magenta(`[Signal] ${signal} detected. Waiting ${CONFIRMATION_WAIT / 1000}s for confirmation...`));
       await sleep(CONFIRMATION_WAIT);
       const newCandles = await getCandles();
-      const newSwingCandles = await getCandles("1h");
-      const confirmSignal = getSignal(newCandles, newSwingCandles);
+      const confirmSignal = getSignal(newCandles);
 
       if (confirmSignal === signal) {
         appendTradeLog(`✅ [Confirmed] ${signal} still valid after ${CONFIRMATION_WAIT / 1000}s. Opening position...`);

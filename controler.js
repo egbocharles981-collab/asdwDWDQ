@@ -5,6 +5,7 @@ const fs = require('fs');
 const dns = require('dns');
 const https = require('https');
 const { SMA } = require('technicalindicators');
+const { aggregateFiveMinuteCandles } = require('./candleUtils');
 
 // === CONFIG ===
 const API_KEY = process.env.API_KEY;
@@ -102,10 +103,15 @@ async function requestWithRetry(method, url, config = {}, maxAttempts = 3) {
 exports.getCandles = async (req, res) => {
   const symbol = req.query.symbol || 'BTCUSDT';
   const interval = req.query.interval || '5m';
+  const isFiftyMinuteInterval = interval === '50m';
 
   try {
     const response = await requestWithRetry('get', `${BYBIT_URL}/v5/market/kline`, {
-      params: { symbol, interval: mapIntervalToBybit(interval), limit: 100 },
+      params: {
+        symbol,
+        interval: isFiftyMinuteInterval ? '5' : mapIntervalToBybit(interval),
+        limit: isFiftyMinuteInterval ? 1000 : 100,
+      },
     });
 
     const raw = response.data.result?.list || response.data.result || [];
@@ -114,7 +120,7 @@ exports.getCandles = async (req, res) => {
       return res.status(404).json({ error: 'No candle data returned from Bybit' });
     }
 
-    const candles = raw.map((k) => {
+    const fetchedCandles = raw.map((k) => {
       if (Array.isArray(k)) {
         return {
           time: parseInt(k[0], 10),
@@ -134,6 +140,12 @@ exports.getCandles = async (req, res) => {
         volume: parseFloat(k.volume),
       };
     });
+    const candles = isFiftyMinuteInterval
+      ? aggregateFiveMinuteCandles(fetchedCandles)
+      : fetchedCandles;
+    if (candles.length === 0) {
+      return res.status(404).json({ error: 'No complete candle data returned from Bybit' });
+    }
 
     const closes = candles.map((c) => c.close);
     const sma5 = SMA.calculate({ period: 5, values: closes });

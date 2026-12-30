@@ -1,5 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { aggregateFiveMinuteCandles } = require('../candleUtils');
 const { setLeverageIfPossible, buildExitOrderParams, buildSlTpOrders, extractPositionForSymbol, parsePositionEntryPrice, parsePositionQty, getNextTrailingStopPrice, getScaledPositionQty, getTradingLockoutReason, summarizeBlockedTrades, calculateTradeProximity, getWatWindowStart, getFiveHourRange, evaluateFiveHourMarket, evaluateMarketGateAtTime, isRangingMarket, getSignal, getSignalAnalysis } = require('../autotrader');
 const { buildClosePositionOrder } = require('../closeAllTrades');
 
@@ -165,6 +166,47 @@ test('uses separate swing candles to filter a one-hour signal', () => {
   assert.equal(analysis.signalCandleTime, 11);
   assert.ok(analysis.spread > 0);
   assert.ok(analysis.spreadPercent > 0);
+});
+
+test('aggregates only complete 50-minute candles from 5-minute data', () => {
+  const fiveMinutes = 5 * 60 * 1000;
+  const fiftyMinutes = 50 * 60 * 1000;
+  const input = Array.from({ length: 20 }, (_, index) => {
+    const time = index * fiveMinutes;
+    return {
+      time,
+      open: 100 + index,
+      high: 101 + index,
+      low: 99 + index,
+      close: 100.5 + index,
+      volume: 2,
+    };
+  });
+
+  const candles = aggregateFiveMinuteCandles(input, fiftyMinutes * 2);
+
+  assert.deepEqual(candles, [
+    {
+      time: 0,
+      open: 100,
+      high: 110,
+      low: 99,
+      close: 109.5,
+      volume: 20,
+    },
+    {
+      time: fiftyMinutes,
+      open: 110,
+      high: 120,
+      low: 109,
+      close: 119.5,
+      volume: 20,
+    },
+  ]);
+  assert.deepEqual(
+    aggregateFiveMinuteCandles(input.slice(0, 19), fiftyMinutes * 2).map((candle) => candle.time),
+    [0]
+  );
 });
 
 test('reports SMA separation while waiting for a fresh crossover', () => {
