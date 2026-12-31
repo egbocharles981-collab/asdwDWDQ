@@ -121,28 +121,29 @@ test('waits for at least 100 points of profit before moving the trailing stop', 
   assert.equal(shortMove, 60350);
 });
 
-test('starts a range when successive swing highs and lows are each within 800 points', () => {
-  assert.equal(isRangingMarket(makeRangeCandles(2000, 500, 2800, 1300)), true);
+test('starts a range when both swing spans are at least 1200 and high/low pairs are within 800', () => {
+  assert.equal(isRangingMarket(makeRangeCandles(2000, 800, 2800, 1600)), true);
+  assert.equal(isRangingMarket(makeRangeCandles(2000, 801, 2800, 1601)), false);
   assert.equal(isRangingMarket(makeRangeCandles(2000, 500, 2801, 1300)), false);
   assert.equal(isRangingMarket(makeRangeCandles(3000, 500, 3000, 1301)), false);
 });
 
 test('keeps a detected range active until price breaks 400 points beyond either boundary', () => {
-  const candles = makeRangeCandles(1000, 500);
-  const entered = evaluateRangeState(candles, 1200);
+  const candles = makeRangeCandles(2000, 500);
+  const entered = evaluateRangeState(candles, 2200);
   assert.equal(entered.isRanging, true);
-  assert.equal(entered.state.activeRange.high.price, 1000);
+  assert.equal(entered.state.activeRange.high.price, 2000);
   assert.equal(entered.state.activeRange.low.price, 500);
 
-  const held = evaluateRangeState(candles, 1350, entered.state);
+  const held = evaluateRangeState(candles, 2350, entered.state);
   assert.equal(held.isRanging, true);
   assert.equal(held.state.activeRange.id, entered.state.activeRange.id);
 
-  const upperBreakout = evaluateRangeState(candles, 1400, held.state);
+  const upperBreakout = evaluateRangeState(candles, 2400, held.state);
   assert.equal(upperBreakout.isRanging, false);
   assert.equal(upperBreakout.breakoutSide, 'above');
 
-  const notRearmed = evaluateRangeState(candles, 1200, upperBreakout.state);
+  const notRearmed = evaluateRangeState(candles, 2200, upperBreakout.state);
   assert.equal(notRearmed.isRanging, false);
 
   const lowerBreakout = evaluateRangeState(candles, 100, entered.state);
@@ -151,37 +152,37 @@ test('keeps a detected range active until price breaks 400 points beyond either 
 });
 
 test('keeps the same range identity when swing candle indices shift', () => {
-  const candles = makeRangeCandles(1000, 500);
+  const candles = makeRangeCandles(2000, 500);
   const expandedCandles = [
     { time: -1, high: 900, low: 600, close: 750 },
     { time: 0, high: 900, low: 600, close: 750 },
     ...candles,
   ];
-  const entered = evaluateRangeState(candles, 1200);
-  const refreshed = evaluateRangeState(expandedCandles, 1200, entered.state);
+  const entered = evaluateRangeState(candles, 2200);
+  const refreshed = evaluateRangeState(expandedCandles, 2200, entered.state);
 
   assert.equal(refreshed.isRanging, true);
   assert.equal(refreshed.state.activeRange.id, entered.state.activeRange.id);
 });
 
 test('does not enter a new range when its boundaries are already broken by 400 points', () => {
-  const result = evaluateRangeState(makeRangeCandles(1000, 500), 1400);
+  const result = evaluateRangeState(makeRangeCandles(2000, 500), 2400);
   assert.equal(result.isRanging, false);
   assert.equal(result.transition, 'already_broken');
 });
 
 test('restores active range boundaries from persisted state', () => {
   const filePath = path.join(os.tmpdir(), `range-state-${process.pid}-${Date.now()}.json`);
-  const candles = makeRangeCandles(1000, 500);
-  const entered = evaluateRangeState(candles, 1200);
+  const candles = makeRangeCandles(2000, 500);
+  const entered = evaluateRangeState(candles, 2200);
 
   try {
     saveRangeStateStore({ 'BTCUSDT:50m': entered.state }, filePath);
     const persisted = loadRangeStateStore(filePath);
-    const restored = evaluateRangeState(candles, 1399, persisted['BTCUSDT:50m']);
+    const restored = evaluateRangeState(candles, 2399, persisted['BTCUSDT:50m']);
 
     assert.equal(restored.isRanging, true);
-    assert.equal(restored.range.high.price, 1000);
+    assert.equal(restored.range.high.price, 2000);
     assert.equal(restored.range.low.price, 500);
   } finally {
     if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
@@ -196,8 +197,8 @@ test('uses separate swing candles to filter a one-hour signal', () => {
     low: close - 1,
     close,
   }));
-  const rangingSwingCandles = makeRangeCandles(110, 90, 115, 92);
-  const trendingSwingCandles = makeRangeCandles(1000, 500, 1901, 500);
+  const rangingSwingCandles = makeRangeCandles(2110, 500, 2115, 502);
+  const trendingSwingCandles = makeRangeCandles(2500, 500, 3401, 500);
 
   assert.equal(getSignal(signalCandles, rangingSwingCandles), null);
   const rangingAnalysis = getSignalAnalysis(signalCandles, rangingSwingCandles);
@@ -259,7 +260,7 @@ test('reports SMA separation while waiting for a fresh crossover', () => {
     const close = index + 10;
     return { time: index + 1, high: close + 1, low: close - 1, close };
   });
-  const trendingSwingCandles = makeRangeCandles(1000, 500, 1901, 500);
+  const trendingSwingCandles = makeRangeCandles(2500, 500, 3401, 500);
   const analysis = getSignalAnalysis(risingCandles, trendingSwingCandles);
 
   assert.equal(analysis.signal, null);

@@ -41,6 +41,7 @@ const SIMILAR_MARKET_DAYS = 10;
 const WAT_OFFSET_MS = ONE_HOUR_MS;
 const MARKET_GATE_RETRY_MS = 15 * 60 * 1000;
 const MAX_SWING_PAIR_DISTANCE_POINTS = 800;
+const MIN_SWING_RANGE_POINTS = 1200;
 const RANGE_BREAKOUT_POINTS = 400;
 const RANGE_STATE_FILE = path.join(__dirname, 'range-state.json');
 
@@ -985,8 +986,12 @@ function getRangeCandidate(candles, swingPeriod = 1) {
   const presentLow = swingLows[swingLows.length - 1];
   const highPairDistance = Math.abs(presentHigh.price - previousHigh.price);
   const lowPairDistance = Math.abs(presentLow.price - previousLow.price);
+  const previousSwingRange = Math.abs(previousHigh.price - previousLow.price);
+  const presentSwingRange = Math.abs(presentHigh.price - presentLow.price);
   if (highPairDistance > MAX_SWING_PAIR_DISTANCE_POINTS
-    || lowPairDistance > MAX_SWING_PAIR_DISTANCE_POINTS) {
+    || lowPairDistance > MAX_SWING_PAIR_DISTANCE_POINTS
+    || previousSwingRange < MIN_SWING_RANGE_POINTS
+    || presentSwingRange < MIN_SWING_RANGE_POINTS) {
     return null;
   }
 
@@ -1013,6 +1018,8 @@ function getRangeCandidate(candles, swingPeriod = 1) {
     low: { time: lowTime, price: lowerSwing.price },
     highPairDistance,
     lowPairDistance,
+    previousSwingRange,
+    presentSwingRange,
     width,
   };
 }
@@ -1155,7 +1162,7 @@ async function refreshRangingMarketState(candles, symbol, interval) {
 
   if (result.transition === 'entered') {
     appendTradeLog(
-      `📊 Ranging market entered | Symbol=${symbol} | Interval=${interval} | Swing high pair gap=${result.range.highPairDistance.toFixed(2)} points | Swing low pair gap=${result.range.lowPairDistance.toFixed(2)} points | Range high=${result.range.high.price} | Range low=${result.range.low.price} | Breakout above=${(result.range.high.price + RANGE_BREAKOUT_POINTS).toFixed(2)} or below=${(result.range.low.price - RANGE_BREAKOUT_POINTS).toFixed(2)}`
+      `📊 Ranging market entered | Symbol=${symbol} | Interval=${interval} | Swing high pair gap=${result.range.highPairDistance.toFixed(2)} points | Swing low pair gap=${result.range.lowPairDistance.toFixed(2)} points | Swing spans=${result.range.previousSwingRange.toFixed(2)} and ${result.range.presentSwingRange.toFixed(2)} points | Range high=${result.range.high.price} | Range low=${result.range.low.price} | Breakout above=${(result.range.high.price + RANGE_BREAKOUT_POINTS).toFixed(2)} or below=${(result.range.low.price - RANGE_BREAKOUT_POINTS).toFixed(2)}`
     );
   } else if (result.transition === 'breakout' || result.transition === 'already_broken') {
     const boundary = result.breakoutSide === 'above'
@@ -1172,7 +1179,7 @@ async function refreshRangingMarketState(candles, symbol, interval) {
 function getSignal(candles, swingCandles = candles, rangingOverride = null) {
   const analysis = getSignalAnalysis(candles, swingCandles, rangingOverride);
   if (!analysis.signal && analysis.ranging) {
-    console.log(chalk.gray("ℹ️ Skipping entry: ranging market detected (swing range is within 800 points; waiting for a 400-point breakout)."));
+    console.log(chalk.gray("ℹ️ Skipping entry: ranging market detected (high/low swing spans are at least 1200 points, with high/high and low/low gaps within 800 points; waiting for a 400-point breakout)."));
   } else if (!analysis.signal && analysis.crossovers > 1) {
     console.log(chalk.gray(`ℹ️ Skipping entry: ${analysis.crossovers} SMA crossovers detected in the last 10 candles.`));
   }
