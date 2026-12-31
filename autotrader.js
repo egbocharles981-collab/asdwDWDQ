@@ -4,6 +4,7 @@ const axios = require("axios");
 const crypto = require("crypto");
 const dns = require('dns');
 const https = require('https');
+const path = require('path');
 const { SMA } = require("technicalindicators");
 const chalk = require("chalk");
 const fs = require("fs");
@@ -39,6 +40,9 @@ const WAT_DAY_MS = 24 * ONE_HOUR_MS;
 const SIMILAR_MARKET_DAYS = 10;
 const WAT_OFFSET_MS = ONE_HOUR_MS;
 const MARKET_GATE_RETRY_MS = 15 * 60 * 1000;
+const MAX_SWING_PAIR_DISTANCE_POINTS = 800;
+const RANGE_BREAKOUT_POINTS = 400;
+const RANGE_STATE_FILE = path.join(__dirname, 'range-state.json');
 
 function getDistanceBasedLevels(side, entryPrice) {
   const tpDistance = INITIAL_TP_POINTS;
@@ -778,7 +782,8 @@ async function getTradeReadiness(symbol = currentSymbol, interval = currentInter
   const checkingRunningBot = Boolean(watcherInterval);
   const lockoutReason = getTradingLockoutReason(new Date(now));
   const candles = await getCandles(interval, symbol);
-  const signalAnalysis = getSignalAnalysis(candles);
+  const rangeState = await refreshRangingMarketState(candles, symbol, interval);
+  const signalAnalysis = getSignalAnalysis(candles, candles, rangeState.isRanging);
 
   let marketGate;
   if (checkingRunningBot) {
@@ -841,6 +846,14 @@ async function getTradeReadiness(symbol = currentSymbol, interval = currentInter
     signalReason: signalAnalysis.reason,
     crossoversInLookback: signalAnalysis.crossovers,
     rangingMarket: signalAnalysis.ranging,
+    rangeHigh: rangeState.isRanging ? rangeState.range.high.price : null,
+    rangeLow: rangeState.isRanging ? rangeState.range.low.price : null,
+    rangeBreakoutAbove: rangeState.isRanging
+      ? rangeState.range.high.price + RANGE_BREAKOUT_POINTS
+      : null,
+    rangeBreakoutBelow: rangeState.isRanging
+      ? rangeState.range.low.price - RANGE_BREAKOUT_POINTS
+      : null,
     sma5: signalAnalysis.last5 ?? null,
     sma10: signalAnalysis.last10 ?? null,
     smaGap: Number.isFinite(signalAnalysis.spread) ? Math.abs(signalAnalysis.spread) : null,
@@ -961,30 +974,212 @@ function findSwingPoints(candles, swingPeriod = 1) {
   return { swingHighs, swingLows };
 }
 
-function isRangingMarket(candles, swingPeriod = 1) {
-  const { swingHighs, swingLows } = findSwingPoints(candles, swingPeriod);
-  if (swingHighs.length < 2 || swingLows.length < 2) return false;
+function getRangeCandidate(candles, swingPeriod = 1) {
+  const orderedCandles = getChronologicalCandles(candles);
+  const { swingHighs, swingLows } = findSwingPoints(orderedCandles, swingPeriod);
+  if (swingHighs.length < 2 || swingLows.length < 2) return null;
 
-  const presentHigh = swingHighs[swingHighs.length - 1].price;
-  const previousHigh = swingHighs[swingHighs.length - 2].price;
-  const presentLow = swingLows[swingLows.length - 1].price;
-  const previousLow = swingLows[swingLows.length - 2].price;
+  const previousHigh = swingHighs[swingHighs.length - 2];
+  const presentHigh = swingHighs[swingHighs.length - 1];
+  const previousLow = swingLows[swingLows.length - 2];
+  const presentLow = swingLows[swingLows.length - 1];
+  const highPairDistance = Math.abs(presentHigh.price - previousHigh.price);
+  const lowPairDistance = Math.abs(presentLow.price - previousLow.price);
+  if (highPairDistance > MAX_SWING_PAIR_DISTANCE_POINTS
+    || lowPairDistance > MAX_SWING_PAIR_DISTANCE_POINTS) {
+    return null;
+  }
 
-  // A market is ranging when the present swing does not break either boundary.
-  return presentHigh <= previousHigh && presentLow >= previousLow;
+  const upperSwing = previousHigh.price >= presentHigh.price ? previousHigh : presentHigh;
+  const lowerSwing = previousLow.price <= presentLow.price ? previousLow : presentLow;
+  const previousHighTime = Number(orderedCandles[previousHigh.index]?.time);
+  const presentHighTime = Number(orderedCandles[presentHigh.index]?.time);
+  const previousLowTime = Number(orderedCandles[previousLow.index]?.time);
+  const presentLowTime = Number(orderedCandles[presentLow.index]?.time);
+  const highTime = Number(orderedCandles[upperSwing.index]?.time);
+  const lowTime = Number(orderedCandles[lowerSwing.index]?.time);
+  const width = upperSwing.price - lowerSwing.price;
+  if (![previousHighTime, presentHighTime, previousLowTime, presentLowTime, highTime, lowTime].every(Number.isFinite)
+    || !Number.isFinite(width) || width <= 0) {
+    return null;
+  }
+
+  return {
+    id: [
+      previousHighTime, previousHigh.price, presentHighTime, presentHigh.price,
+      previousLowTime, previousLow.price, presentLowTime, presentLow.price,
+    ].join(':'),
+    high: { time: highTime, price: upperSwing.price },
+    low: { time: lowTime, price: lowerSwing.price },
+    highPairDistance,
+    lowPairDistance,
+    width,
+  };
 }
 
-function getSignal(candles, swingCandles = candles) {
-  const analysis = getSignalAnalysis(candles, swingCandles);
+function isRangingMarket(candles, swingPeriod = 1) {
+  return getRangeCandidate(candles, swingPeriod) !== null;
+}
+
+function normalizeRangeState(state) {
+  if (state === undefined || state === null) {
+    return { activeRange: null, lastBrokenRangeId: null };
+  }
+  if (typeof state !== 'object' || Array.isArray(state)) {
+    throw new Error('Persisted ranging state must be an object.');
+  }
+
+  const activeRange = state.activeRange ?? null;
+  const lastBrokenRangeId = state.lastBrokenRangeId ?? null;
+  if (lastBrokenRangeId !== null && typeof lastBrokenRangeId !== 'string') {
+    throw new Error('Persisted ranging state has an invalid last broken range ID.');
+  }
+  if (activeRange !== null && (
+    typeof activeRange !== 'object'
+    || typeof activeRange.id !== 'string'
+    || !Number.isFinite(Number(activeRange.high?.time))
+    || !Number.isFinite(Number(activeRange.high?.price))
+    || !Number.isFinite(Number(activeRange.low?.time))
+    || !Number.isFinite(Number(activeRange.low?.price))
+    || !Number.isFinite(Number(activeRange.width))
+    || Number(activeRange.high.price) <= Number(activeRange.low.price)
+  )) {
+    throw new Error('Persisted ranging state has invalid active range boundaries.');
+  }
+
+  const normalizedActiveRange = activeRange === null ? null : {
+    id: activeRange.id,
+    high: {
+      time: Number(activeRange.high.time),
+      price: Number(activeRange.high.price),
+    },
+    low: {
+      time: Number(activeRange.low.time),
+      price: Number(activeRange.low.price),
+    },
+    width: Number(activeRange.width),
+  };
+  return { activeRange: normalizedActiveRange, lastBrokenRangeId };
+}
+
+function getRangeBreakoutSide(range, price) {
+  if (price >= range.high.price + RANGE_BREAKOUT_POINTS) return 'above';
+  if (price <= range.low.price - RANGE_BREAKOUT_POINTS) return 'below';
+  return null;
+}
+
+function evaluateRangeState(candles, currentPrice, previousState = null) {
+  const price = Number(currentPrice);
+  if (!Number.isFinite(price) || price <= 0) {
+    throw new Error('A valid live market price is required to evaluate the ranging state.');
+  }
+
+  const state = normalizeRangeState(previousState);
+  if (state.activeRange) {
+    const breakoutSide = getRangeBreakoutSide(state.activeRange, price);
+    if (!breakoutSide) {
+      return { isRanging: true, state, range: state.activeRange, transition: null };
+    }
+    return {
+      isRanging: false,
+      state: { activeRange: null, lastBrokenRangeId: state.activeRange.id },
+      range: state.activeRange,
+      transition: 'breakout',
+      breakoutSide,
+    };
+  }
+
+  const candidate = getRangeCandidate(candles);
+  if (!candidate || candidate.id === state.lastBrokenRangeId) {
+    return { isRanging: false, state, range: candidate, transition: null };
+  }
+
+  const breakoutSide = getRangeBreakoutSide(candidate, price);
+  if (breakoutSide) {
+    return {
+      isRanging: false,
+      state: { activeRange: null, lastBrokenRangeId: candidate.id },
+      range: candidate,
+      transition: 'already_broken',
+      breakoutSide,
+    };
+  }
+
+  return {
+    isRanging: true,
+    state: { activeRange: candidate, lastBrokenRangeId: state.lastBrokenRangeId },
+    range: candidate,
+    transition: 'entered',
+  };
+}
+
+function loadRangeStateStore(filePath = RANGE_STATE_FILE) {
+  let serialized;
+  try {
+    serialized = fs.readFileSync(filePath, 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return {};
+    throw new Error(`Unable to read persisted ranging state: ${error.message}`);
+  }
+
+  let store;
+  try {
+    store = JSON.parse(serialized);
+  } catch (error) {
+    throw new Error(`Unable to parse persisted ranging state: ${error.message}`);
+  }
+  if (!store || typeof store !== 'object' || Array.isArray(store)) {
+    throw new Error('Persisted ranging state store must be an object.');
+  }
+  return store;
+}
+
+function saveRangeStateStore(store, filePath = RANGE_STATE_FILE) {
+  fs.writeFileSync(filePath, JSON.stringify(store, null, 2), 'utf8');
+}
+
+async function refreshRangingMarketState(candles, symbol, interval) {
+  const currentPrice = await getLatestPrice(symbol);
+  if (!Number.isFinite(currentPrice) || currentPrice <= 0) {
+    throw new Error(`Unable to evaluate ranging state without a live ${symbol} price.`);
+  }
+
+  const store = loadRangeStateStore();
+  const stateKey = `${symbol}:${interval}`;
+  const previousState = normalizeRangeState(store[stateKey]);
+  const result = evaluateRangeState(candles, currentPrice, previousState);
+  if (JSON.stringify(previousState) !== JSON.stringify(result.state)) {
+    store[stateKey] = result.state;
+    saveRangeStateStore(store);
+  }
+
+  if (result.transition === 'entered') {
+    appendTradeLog(
+      `📊 Ranging market entered | Symbol=${symbol} | Interval=${interval} | Swing high pair gap=${result.range.highPairDistance.toFixed(2)} points | Swing low pair gap=${result.range.lowPairDistance.toFixed(2)} points | Range high=${result.range.high.price} | Range low=${result.range.low.price} | Breakout above=${(result.range.high.price + RANGE_BREAKOUT_POINTS).toFixed(2)} or below=${(result.range.low.price - RANGE_BREAKOUT_POINTS).toFixed(2)}`
+    );
+  } else if (result.transition === 'breakout' || result.transition === 'already_broken') {
+    const boundary = result.breakoutSide === 'above'
+      ? result.range.high.price + RANGE_BREAKOUT_POINTS
+      : result.range.low.price - RANGE_BREAKOUT_POINTS;
+    appendTradeLog(
+      `${result.transition === 'breakout' ? '📈 Ranging market ended' : 'ℹ️ Range candidate already broken; not activated'} | Symbol=${symbol} | Interval=${interval} | Breakout=${result.breakoutSide} | Price=${currentPrice.toFixed(2)} | Boundary=${boundary.toFixed(2)}`
+    );
+  }
+
+  return { ...result, currentPrice };
+}
+
+function getSignal(candles, swingCandles = candles, rangingOverride = null) {
+  const analysis = getSignalAnalysis(candles, swingCandles, rangingOverride);
   if (!analysis.signal && analysis.ranging) {
-    console.log(chalk.gray("ℹ️ Skipping entry: ranging market detected (swing high and low did not break the previous swings)."));
+    console.log(chalk.gray("ℹ️ Skipping entry: ranging market detected (swing range is within 800 points; waiting for a 400-point breakout)."));
   } else if (!analysis.signal && analysis.crossovers > 1) {
     console.log(chalk.gray(`ℹ️ Skipping entry: ${analysis.crossovers} SMA crossovers detected in the last 10 candles.`));
   }
   return analysis.signal;
 }
 
-function getSignalAnalysis(candles, swingCandles = candles) {
+function getSignalAnalysis(candles, swingCandles = candles, rangingOverride = null) {
   const orderedCandles = getChronologicalCandles(candles);
   const closes = orderedCandles.map((c) => c.close);
   const sma5 = SMA.calculate({ period: 5, values: closes });
@@ -992,7 +1187,7 @@ function getSignalAnalysis(candles, swingCandles = candles) {
   const alignedSma5 = sma5.slice(sma5.length - sma10.length);
   const spreadHistory = alignedSma5.map((value, index) => value - sma10[index]);
   const crossovers = countMovingAverageCrossovers(orderedCandles, 5, 10, 10);
-  const ranging = isRangingMarket(swingCandles);
+  const ranging = rangingOverride === null ? isRangingMarket(swingCandles) : Boolean(rangingOverride);
   if (sma5.length < 2 || sma10.length < 2) {
     return { signal: null, candidateSignal: null, signalCandleTime: null, reason: 'Not enough candles to compare the 5-period and 10-period SMAs.', ranging, crossovers, spreadHistory };
   }
@@ -1401,7 +1596,8 @@ async function monitorTrailingStop(side, entryPrice, tp, sl, remainingQty = 0) {
 async function recordBlockedTradeAtEarlyCheck(reason) {
   try {
     const candles = await getCandles(currentInterval, currentSymbol);
-    const analysis = getSignalAnalysis(candles);
+    const rangeState = await refreshRangingMarketState(candles, currentSymbol, currentInterval);
+    const analysis = getSignalAnalysis(candles, candles, rangeState.isRanging);
     if (analysis.candidateSignal && !analysis.signal) {
       recordBlockedTrade(analysis.ranging ? 'ranging_market' : 'crossover_limit', analysis);
     } else if (analysis.signal) {
@@ -1428,7 +1624,8 @@ async function tradingWatcher() {
     }
 
     const candles = await getCandles();
-    const signalAnalysis = getSignalAnalysis(candles);
+    const rangeState = await refreshRangingMarketState(candles, currentSymbol, currentInterval);
+    const signalAnalysis = getSignalAnalysis(candles, candles, rangeState.isRanging);
     const signal = signalAnalysis.signal;
 
     if (signalAnalysis.candidateSignal && !signal) {
@@ -1455,7 +1652,8 @@ async function tradingWatcher() {
       console.log(chalk.magenta(`[Signal] ${signal} detected. Waiting ${CONFIRMATION_WAIT / 1000}s for confirmation...`));
       await sleep(CONFIRMATION_WAIT);
       const newCandles = await getCandles();
-      const confirmSignal = getSignal(newCandles);
+      const confirmationRangeState = await refreshRangingMarketState(newCandles, currentSymbol, currentInterval);
+      const confirmSignal = getSignal(newCandles, newCandles, confirmationRangeState.isRanging);
 
       if (confirmSignal === signal) {
         appendTradeLog(`✅ [Confirmed] ${signal} still valid after ${CONFIRMATION_WAIT / 1000}s. Opening position...`);
@@ -1546,6 +1744,10 @@ module.exports = {
   getChronologicalCandles,
   findSwingPoints,
   isRangingMarket,
+  getRangeCandidate,
+  evaluateRangeState,
+  loadRangeStateStore,
+  saveRangeStateStore,
   getSignal,
   getSignalAnalysis,
 };
